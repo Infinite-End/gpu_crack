@@ -63,11 +63,13 @@ def gpu_parser(*, prog=None, epilog=None):
 
     p = sub.add_parser("mtscan", help="暴力 mt19937 种子 -> 24B 密钥，与目标比对")
     _add_global_args(p, after_sub=True)
-    p.add_argument("--key-hex", required=True, help="目标密钥/密钥流前缀，裸 hex，1~24 字节")
+    p.add_argument("--key-hex", required=True,
+                   help="目标密钥/密钥流前缀，裸 hex，1~24 字节；每个字节 = 一个 32 位输出的低 8 位")
     p.add_argument("--seed-start", type=int, default=0, help="起始种子（含），默认 0")
     p.add_argument("--seed-count", type=int, default=1 << 24, help="扫描种子个数，默认 16777216")
     p.add_argument("--twist", type=int, default=0, choices=[0, 1],
-                   help="0=init_genrand 后直接读状态（魔改版常见，默认）；1=标准 std::mt19937")
+                   help="0=init_genrand 后对初始状态 temper、不 twist（魔改版常见，默认）；"
+                        "1=标准 std::mt19937（先 twist 再 temper）")
 
     p = sub.add_parser("sboxscan", help="枚举 AES-128/192/256 S-box 破坏 (a,b)，匹配明文/密文对")
     _add_global_args(p, after_sub=True)

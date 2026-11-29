@@ -10,7 +10,7 @@
 |---|---|
 | 文档版本 | v3.5（2026-11-10） |
 | 工具版本 | gpu_crack toolkit v2 |
-| 校验状态 | `python -X utf8 verify_all.py` 全绿（doc_lint 50 项 / 模块自测 18+32+23 项 / 主框架 54 项 / consistency 45/45 / fuzz 17 类 / 统一入口+示例 6/6） |
+| 校验状态 | `python -X utf8 verify_all.py` 全绿（doc_lint 50 项 / 模块自测 18+32+23 项 / 主框架 54 项 / consistency 45/45 / fuzz 17 类 / 统一入口+示例 7/7） |
 | 适用环境 | Windows + Python 3.15 + torch 2.14.1+cu130（无 torch 时自动回退 numpy） |
 | GitHub | https://github.com/Infinite-End/gpu_crack（**public / MIT**，tag `v3.5`） |
 | 配套文档 | [CLI_REFERENCE.md](CLI_REFERENCE.md)（**参数/输出/退出码以它为准**）、`skill/SKILL.md` 与 `skill/references/kernels.md` |
@@ -221,7 +221,9 @@ python -X utf8 verify_all.py --quick --only doc,fuzz   # 快速/局部
 ```
 
 `verify_all.py` 把 6 层展开为 **9 个执行步骤**（模块自测 3 步、dispatcher/examples 各 1 步），
-结尾打印 `9/9 个步骤通过，覆盖 6 个验证层`。
+结尾打印 `9/9 个步骤通过，覆盖 6 个验证层`。解释器自动选第一个能 `import numpy` 的 Python
+（`CTF_PYTHON` → 当前解释器 → 仓库 `.venv` → PATH → `py -0p`；当前解释器可用时零探测），
+一个都没有则 rc=2 并提示，不会逐层报 `ModuleNotFoundError`。
 
 | 层级 | 命令 | 期望 |
 |---|---|---|

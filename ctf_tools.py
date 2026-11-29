@@ -325,7 +325,10 @@ def chacha20_keystream(keys, nonce, counter=0, nbytes=64, rfc7539=None):
     if _is_torch():
         T = G.torch
         if isinstance(keys, np.ndarray):
-            keys_t = T.from_numpy(np.ascontiguousarray(keys, dtype=np.uint8)).to(_dev())
+            arr = np.ascontiguousarray(keys, dtype=np.uint8)
+            if not arr.flags.writeable:      # np.frombuffer(bytes) 产生只读数组，torch.from_numpy 会告警
+                arr = arr.copy()
+            keys_t = T.from_numpy(arr).to(_dev())
         elif T.is_tensor(keys):
             keys_t = keys.detach()
             if keys_t.device != _dev():

@@ -8,13 +8,17 @@
     python examples/make_examples.py --check    # 生成后逐条复跑 README 里的示例命令并汇总 rc
 
 生成物：
-    mt19937_keystream.txt   种子 987654 的前 24 字节密钥（mtscan 用）
-    rsa_fermat.json         p、q 相近的 RSA 题（rsa 用）
-    ecc_small_k.json        secp256k1 私钥 1337 的公钥（eccscan 用）
-    lfsr_bits.txt           x^16+x^14+x^13+x^11+1 的 128 拍输出（bm 用）
-    lsb_flag.png            LSB 里藏了 flag 的图（lsb 用）
-    wordlist.txt            8 行假口令字典（zipbrute 用）
-    locked.zip              ZipCrypto 加密的 zip（口令 hunter2，zipbrute 用）
+    mt19937_keystream.txt        种子 987654 的前 24 字节密钥（mtscan --twist 0，默认）
+    mt19937_keystream_twist1.txt 同一种子的标准 mt19937 密钥流（mtscan --twist 1）
+    rsa_fermat.json              p、q 相近的 RSA 题（rsa 用）
+    ecc_small_k.json             secp256k1 私钥 1337 的公钥（eccscan 用）
+    lfsr_bits.txt                x^16+x^14+x^13+x^11+1 的 128 拍输出（bm 用）
+    lsb_flag.png                 LSB 里藏了 flag 的图（lsb 用）
+    wordlist.txt                 8 行假口令字典（zipbrute 用）
+    locked.zip                   ZipCrypto 加密的 zip（口令 hunter2，zipbrute 用）
+
+mt19937 示例由本文件内的**纯 Python 参考实现**生成（不 import gpu_crack），并断言等于固定
+向量——这样 `mtscan` 命中示例才是真正的独立复核，而不是「用自己的输出验证自己」。
 
 --check 模式用 sys.executable 子进程逐条执行示例命令（默认 --backend numpy，
 无 GPU 的 CI 环境也能跑），任一失败则退出码非 0。
@@ -53,12 +57,46 @@ def w(name, data):
 
 # ---------------------------------------------------------------- 生成器
 
+MT19937_SEED = 987654
+#: 固定向量：由下方纯 Python 参考实现得出，并经 mtscan（numpy 与 torch-cuda 原生内核）命中复核。
+MT19937_T0_HEX = '959cf346958d25f951e767ca18b3da0e1afb1a535b1b645e'    # --twist 0（默认）
+MT19937_T1_HEX = '3d65fd4f3d39b59197c2cbe24788100bb7d6b0d1b8e42af3'    # --twist 1（标准）
+
+
+def _mt19937_keystream(seed, nbytes=24, twist=False):
+    """独立参考实现（不 import gpu_crack，避免示例与被测代码同源）。
+
+    字节约定与 mtscan 一致：第 i 个字节 = 第 i 个 32 位输出的低 8 位。
+    twist=False：init_genrand 后对前 nbytes 个初始状态直接 temper、不 twist（--twist 0）；
+    twist=True ：标准 std::mt19937（先 twist 再 temper，--twist 1）。
+    """
+    mt = [0] * 624
+    mt[0] = seed & 0xffffffff
+    for i in range(1, 624 if twist else nbytes):
+        mt[i] = (1812433253 * (mt[i - 1] ^ (mt[i - 1] >> 30)) + i) & 0xffffffff
+    if twist:
+        for i in range(624):
+            y = (mt[i] & 0x80000000) | (mt[(i + 1) % 624] & 0x7fffffff)
+            mt[i] = mt[(i + 397) % 624] ^ (y >> 1) ^ (0x9908b0df if y & 1 else 0)
+    out = bytearray()
+    for i in range(nbytes):
+        y = mt[i]
+        y ^= y >> 11
+        y ^= (y << 7) & 0x9d2c5680
+        y ^= (y << 15) & 0xefc60000
+        y ^= y >> 18
+        out.append(y & 0xff)
+    return bytes(out)
+
+
 def gen_mt19937():
-    import gpu_crack as G
-    G.init_backend('numpy')
-    key = G.from_dev(G.mt19937_keys(np.array([987654]), twist=False))[0][:24].tobytes()
-    w('mt19937_keystream.txt', key.hex() + '\n')
-    return key.hex()
+    k0 = _mt19937_keystream(MT19937_SEED)
+    k1 = _mt19937_keystream(MT19937_SEED, twist=True)
+    if (k0.hex(), k1.hex()) != (MT19937_T0_HEX, MT19937_T1_HEX):
+        raise RuntimeError('mt19937 参考实现与固定向量不一致')
+    w('mt19937_keystream.txt', k0.hex() + '\n')
+    w('mt19937_keystream_twist1.txt', k1.hex() + '\n')
+    return k0.hex()
 
 
 def gen_rsa():
@@ -218,9 +256,14 @@ def build_checks():
     ecc = _load_json('ecc_small_k.json')
     lfsr = _read_text('lfsr_bits.txt')
     checks = [
-        ('mt19937 种子爆破',
+        ('mt19937 种子爆破（--twist 0，默认）',
          ['--backend', 'numpy', 'mtscan', '--key-hex', mt, '--seed-start', '900000',
           '--seed-count', '200000'],
+         ['命中 seed=987654']),
+        ('mt19937 种子爆破（--twist 1，标准）',
+         ['--backend', 'numpy', 'mtscan', '--twist', '1',
+          '--key-hex', _read_text('mt19937_keystream_twist1.txt'),
+          '--seed-start', '900000', '--seed-count', '200000'],
          ['命中 seed=987654']),
         ('RSA Fermat 分解',
          ['--backend', 'numpy', 'rsa', '--n', str(rsa['n']), '--e', str(rsa['e']),
@@ -281,9 +324,9 @@ def run_checks() -> int:
 
 def verify_idempotent() -> int:
     """重复生成并比较文件哈希，确保示例生成是确定性的（CI/复跑不会无故 diff）。"""
-    names = ['mt19937_keystream.txt', 'rsa_fermat.json', 'ecc_small_k.json', 'lfsr_bits.txt',
-             'lfsr_bits_meta.txt', 'lsb_flag.png', 'lsb_flag_meta.txt', 'wordlist.txt',
-             'locked.zip', 'locked_zip_meta.txt']
+    names = ['mt19937_keystream.txt', 'mt19937_keystream_twist1.txt', 'rsa_fermat.json',
+             'ecc_small_k.json', 'lfsr_bits.txt', 'lfsr_bits_meta.txt', 'lsb_flag.png',
+             'lsb_flag_meta.txt', 'wordlist.txt', 'locked.zip', 'locked_zip_meta.txt']
 
     def digest():
         out = {}

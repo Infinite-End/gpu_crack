@@ -155,10 +155,10 @@ python ctf.py mtscan --key-hex <1~24B hex> [--seed-start 0] [--seed-count 167772
 
 | 参数 | 必填 | 默认 | 格式 | 说明 |
 |---|---|---|---|---|
-| `--key-hex` | ✅ | — | 裸 hex，1~24 字节 | 目标密钥/密钥流前缀（mt19937 一次最多产 24B） |
+| `--key-hex` | ✅ | — | 裸 hex，1~24 字节 | 目标密钥/密钥流前缀（mt19937 一次最多产 24B）。**字节约定见下方备注** |
 | `--seed-start` | ❌ | `0` | 十进制整数 | 起始种子（含）；负数按 uint32 取模（`-1 ≡ 0xFFFFFFFF`），torch/numpy 一致 |
 | `--seed-count` | ❌ | `16777216`(2^24) | 正整数 | 扫描种子个数（`seed-start + seed-count` 须落在 int64 内） |
-| `--twist` | ❌ | `0` | `0`/`1` | `0`=init_genrand 后直接读状态（魔改版常见）；`1`=标准 `std::mt19937` |
+| `--twist` | ❌ | `0` | `0`/`1` | `0`=init_genrand 后对初始状态 temper、**不 twist**（魔改版常见）；`1`=标准 `std::mt19937`（先 twist 再 temper） |
 
 | 输出 | 形态 |
 |---|---|
@@ -171,6 +171,8 @@ python ctf.py mtscan --key-hex <1~24B hex> [--seed-start 0] [--seed-count 167772
 - 退出码：`0` 成功（未命中也是 0，靠输出判断）；`2` 参数/输入错误。
 - 示例：`python ctf.py mtscan --key-hex ac2f75c043fbc36709d315f2 --seed-start 0 --seed-count 100000000`
 - 备注：命中后会再算一次完整 key 并检查与目标一致才输出（复核）；目标 key 长度 L 只生成前 L 字节（L 越短越快）。
+- **字节约定（两种 `--twist` 相同）**：第 i 个字节 = 第 i 个 32 位 MT 输出的**低 8 位**（即 `chr(genrand_int32() & 0xff)` 风格），24B 密钥 = 24 次输出，**不是**每个输出打包 4 字节。若题目密钥流是 `getrandbits(32).to_bytes(4)` / `struct.pack('<I', r)` 这类每字 4 字节的形式，`mtscan` 不能直接命中——需先按字取低字节组成目标前缀，或改用 `lfsrscan`/自行按状态字比对。
+- 可复现向量（种子 `987654`）：`--twist 0` → `959cf346958d25f951e767ca18b3da0e1afb1a535b1b645e`；`--twist 1` → `3d65fd4f3d39b59197c2cbe24788100bb7d6b0d1b8e42af3`（见 `examples/README.md` §1，由纯 Python 独立实现得出）。
 - **原生 CUDA（v3.5）**：torch-cuda 且 NVRTC 可用时，整块种子扫描（生成+mt19937+比较+命中回传）由
   单次融合 kernel 完成，计算段可达 16.3 G seeds/s（twist=0）/1.5 G seeds/s（twist=1）；`--chunk` 不传时
   自动档（原生最大 2^26）。不可用时回退 torch/numpy，结果逐字节一致；`GPU_CRACK_NO_NATIVE=1` 可关闭。
@@ -857,13 +859,13 @@ python ctf.py -- <module> [参数...]    # 强制结束全局参数解析，避�
 
 | 命令 | 作用 | 退出码 |
 |---|---|---|
-| `python -X utf8 verify_all.py` | 一键跑全部六层验证（doc_lint → 模块 selftest → 主框架 selftest → consistency → fuzz_kernels → dispatcher selftest → examples；展开为 9 个执行步骤） | 0 全 PASS / 1 有 FAIL |
+| `python -X utf8 verify_all.py` | 一键跑全部六层验证（doc_lint → 模块 selftest → 主框架 selftest → consistency → fuzz_kernels → dispatcher selftest → examples；展开为 9 个执行步骤）。解释器按 `CTF_PYTHON` → 当前解释器 → 仓库 `.venv`/`venv` → PATH → `py -0p` 选第一个能 `import numpy` 的，没有则提示并以 2 退出 | 0 全 PASS / 1 有 FAIL / 2 参数或环境错 |
 | `python -X utf8 verify_all.py --backend numpy --quick` | CI/无 GPU 快速档；`--only <层>` 只跑指定层，`--list` 列出层，`--json` 输出机器可读摘要 | 同上 / 2 参数错 |
 | `python -X utf8 fuzz_kernels.py --quick` | 第 5 层：17 类内核差分对拍（`--quick` 为 16 类 + dual_backend 跳过；`--backend torch` 时含 numpy↔torch 逐字节对拍 17/17。参考实现：zlib/hashlib/pycryptodome/cryptography；`--iters/--seed/--only/--list`） | 0 一致 / 1 不一致 / 2 harness 自检失败 |
 | `python .\skill\scripts\ctf.py selfcheck` | 统一入口自身单元自检（参数搬运、退出码聚合、缓存、回退表、插件容错；约 2 s，无 GPU），结尾 `DISPATCHER: ALL PASS` | 0 / 1 |
 | `python -X utf8 ctf_common.py` | 公共调度层自检（分块边界/OOM 降档/断点 meta 隔离/输出契约），结尾 `CTF-COMMON: ALL PASS` | 0 / 1 |
 | `python -X utf8 ctf_registry.py` | 注册表自检（版本/视图一致/SCRIPT_GLOBALS/插件静态读取/坏插件容错），结尾 `REGISTRY: ALL PASS` | 0 / 1 |
-| `python -X utf8 examples/make_examples.py --check` | 生成示例（含 ZipCrypto 的 `locked.zip`，口令 hunter2）、校验幂等哈希，再逐条复跑 examples/README.md 的 6 条命令，打印 `6/6 PASS` | 0 全部可跑 / 1 有失败 |
+| `python -X utf8 examples/make_examples.py --check` | 生成示例（含 ZipCrypto 的 `locked.zip`，口令 hunter2）、校验幂等哈希，再逐条复跑 examples/README.md 的 7 条命令，打印 `7/7 PASS` | 0 全部可跑 / 1 有失败 |
 | `python -X utf8 gpu_profile.py` | GPU 利用率测量：CLI 模式（nvidia-smi 采样 → wall/busy%/显存/功率，`--subtract-startup` 扣启动地板）+ `--inproc`（torch.profiler 统计 kernel 时间/launch/GPU 占比）+ `--save/--compare/--only/--quick/--json`；`--selfcheck` 23/23 PASS、无需 GPU | 0 / 1 / 2 |
 
 说明：`verify_all.py`、`fuzz_kernels.py` 是 v3.2 新增的验证入口；`doc_lint.py` 会检查这两者是否被文档引用，

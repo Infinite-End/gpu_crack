@@ -8,12 +8,12 @@ python -X utf8 examples/make_examples.py --clean
 
 生成物在 `examples/out/`（这些文件不提交进 git，见 `.gitignore`）。
 
-**自动回归**：生成后逐条复跑下面 6 条示例命令并汇总退出码（无 GPU 的 CI 也能跑，
+**自动回归**：生成后逐条复跑下面 7 条示例命令并汇总退出码（无 GPU 的 CI 也能跑，
 全部走 `--backend numpy`）：
 
 ```
 python -X utf8 examples/make_examples.py --check
-# [examples] --check: 6/6 PASS   （任一失败则退出码非 0）
+# [examples] --check: 7/7 PASS   （任一失败则退出码非 0）
 ```
 
 `--check` 是 `examples/README.md`（本文件）命令的单一真源实现（见
@@ -21,13 +21,26 @@ python -X utf8 examples/make_examples.py --check
 再用 `sys.executable` 子进程逐条执行、校验退出码与输出标记。下面命令均可直接粘贴，
 在仓库根目录运行（值都是确定性生成的，可直接复现）。
 
-## 1. mt19937 种子爆破 → `mt19937_keystream.txt`
+## 1. mt19937 种子爆破 → `mt19937_keystream.txt` / `mt19937_keystream_twist1.txt`
 
 种子 `987654` 的前 24 字节密钥流（hex）。离线可复现，跑起来必然命中。
+两个文件由 `make_examples.py` 内的**纯 Python 独立实现**生成并断言等于固定向量，
+不依赖 `gpu_crack.py`——因此 `mtscan` 命中它们才是真正的独立复核，而不是用自己的输出验证自己。
+
+**字节约定**（两种模式相同）：第 i 个字节 = 第 i 个 32 位 MT 输出的**低 8 位**，
+24B = 24 次输出（**不是**每个输出打包 4 字节）。题目若给的是 `getrandbits(32).to_bytes(4)`
+这类每字 4 字节的密钥流，需先按字取低字节再喂给 `mtscan`。
 
 ```
+# 默认 --twist 0：init_genrand 后对初始状态 temper、不 twist（CTF 魔改版常见）
 python skill/scripts/ctf.py --backend numpy mtscan \
   --key-hex 959cf346958d25f951e767ca18b3da0e1afb1a535b1b645e \
+  --seed-start 900000 --seed-count 200000
+# ★ 命中 seed=987654
+
+# --twist 1：标准 std::mt19937（先 twist 再 temper）
+python skill/scripts/ctf.py --backend numpy mtscan --twist 1 \
+  --key-hex 3d65fd4f3d39b59197c2cbe24788100bb7d6b0d1b8e42af3 \
   --seed-start 900000 --seed-count 200000
 # ★ 命中 seed=987654
 ```
@@ -70,7 +83,7 @@ python skill/scripts/ctf.py --backend numpy bm \
 
 ```
 python skill/scripts/ctf.py lsb --img examples/out/lsb_flag.png
-# ★ 命中 3 组，其中 head 含 b'flag{example_lsb_ok}'
+# ★ 命中 4 组，其中 head 含 b'flag{example_lsb_ok}'
 ```
 
 ## 6. ZIP 口令爆破 → `locked.zip` + `wordlist.txt`
