@@ -282,6 +282,12 @@ def chunked(fn, total, start=0, chunk=None, *, label='', checkpoint='', reset=Fa
     return done, hits, time.time() - t0
 
 
+def fmt_dt(dt: float) -> str:
+    """耗时显示：<0.1 s 用毫秒。原生 CUDA 内核整块扫描常在 1~5 ms，`%.2fs` 会显示成 0.00s，
+    配上按 dt 算出的吞吐就像"数字虚高"；改成毫秒后 rate 与耗时才对得上。"""
+    return f'{dt * 1000:.1f} ms' if dt < 0.1 else f'{dt:.2f}s'
+
+
 def add_bench_args(p):
     p.add_argument('--markdown', action='store_true',
                    help='以 Markdown 表格输出吞吐数据（可直接写入 docs/bench.md）')

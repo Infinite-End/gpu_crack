@@ -1181,7 +1181,7 @@ def cmd_mtscan(a):
         except _NvFail as exc:                  # 原生内核运行期异常：静默回退后重跑
             C.info(f"[warn] 原生 CUDA 内核运行失败，回退 torch/numpy 路径：{exc}")
             native = False
-    C.info(f"[done] {total:,} 个种子 / {dt:.2f}s = {total/max(dt,1e-9)/1e6:.1f} M seeds/s")
+    C.info(f"[done] {total:,} 个种子 / {C.fmt_dt(dt)} = {total/max(dt,1e-9)/1e6:.1f} M seeds/s")
     # 断点里可能残留其它任务/其它目标的历史命中：只承认与当前目标真正一致的种子
     verified, stale = [], 0
     seen = set()
@@ -1259,7 +1259,7 @@ def cmd_sboxscan(a):
                                 progress=not getattr(a, 'no_progress', False),
                                 ckpt_meta={'kind': 'sboxscan', 'plain_hex': plain.hex(),
                                            'cipher_hex': target.hex(), 'key_hex': key.hex()})
-    C.info(f"[done] {total} 组合 / {dt:.2f}s = {total/max(dt,1e-9)/1e3:.1f} K/s")
+    C.info(f"[done] {total} 组合 / {C.fmt_dt(dt)} = {total/max(dt,1e-9)/1e3:.1f} K/s")
 
     # 用全部块验证；顺带过滤断点文件里可能残留的其它任务/其它目标命中。
     # 批量验证（每批最多 8192 个候选 × 每块一次 aes_ecb），避免逐候选 Python 循环。
@@ -1347,7 +1347,7 @@ def cmd_ksscore(a):
                                 reset=getattr(a, 'reset_checkpoint', False),
                                 progress=not getattr(a, 'no_progress', False),
                                 ckpt_meta={'kind': 'ksscore', 'target_hex': tgt.hex()})
-    C.info(f"[done] {done:,} 候选 × {L}B / {dt:.2f}s = {done/max(dt,1e-9)/1e6:.2f} M cand/s")
+    C.info(f"[done] {done:,} 候选 × {L}B / {C.fmt_dt(dt)} = {done/max(dt,1e-9)/1e6:.2f} M cand/s")
     C.emit({'event': 'result', 'kind': 'ksscore', 'scanned': done, 'bits': L * 8,
             'best_score': best['score'], 'best_candidate': best['cand'],
             'text': f"  最佳比特一致度 {best['score']}/{L*8}   候选 {best['cand']}"})
@@ -1501,7 +1501,7 @@ def cmd_lfsrscan(a):
                 'best': int(m), 'bits': Tlen,
                 'text': f"  组{g+1} (n={n}, taps={taps}): 最佳 {m}/{Tlen} 位"})
     dt = time.time() - t0
-    C.info(f"[done] {trials*len(groups):,} 组状态 × {Tlen} 拍 / {dt:.2f}s")
+    C.info(f"[done] {trials*len(groups):,} 组状态 × {Tlen} 拍 / {C.fmt_dt(dt)}")
 
 
 # ---------------------------------------------------------------- CLI

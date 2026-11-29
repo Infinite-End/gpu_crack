@@ -41,15 +41,18 @@ python $ctf selftest          # 四模块组合自测；全 PASS 且退出码 0 
 ## 2. 使用前自检（3 条命令，缺一不可）
 
 ```powershell
-# 1) 工具箱与解释器可用？
-& python -c "import torch;print(torch.__version__, torch.cuda.is_available())"
-# 2) 工具箱自测全绿？
+# 1) 统一入口自身可用？（约 2 s，不探测 GPU；结尾 DISPATCHER: ALL PASS，退出码 0）
+python $ctf selfcheck
+# 2) 工具箱自测全绿？同时看首行 [backend]：torch-cuda = 已自动发现 GPU 解释器；numpy = 回落 CPU，照常可用但慢
 python $ctf selftest
 # 3) 目标命令的真实参数（不要凭记忆）：
 python $ctf <子命令> --help
 ```
 
-自测不通过 / 解释器缺失时：**停止并报告具体失败项**，不要改用未验证的脚本硬算。
+**不要**用裸 `python -c "import torch"` 判断 GPU 是否可用：PATH 上的 `python` 可能没有 torch，而统一入口会自动发现
+`.venv` / `py -0p` 里带 torch+CUDA 的解释器（见 §1）。解释器是否就绪以第 2 条输出的 `[backend]` 行为准。
+
+自测不通过时：**停止并报告具体失败项**，不要改用未验证的脚本硬算。`[backend] numpy` 不是失败（§8：无 torch 时的正常回退）。
 
 ## 3. 标准工作流（SOP）
 
@@ -104,9 +107,11 @@ python $ctf <子命令> --help
 ### 6.1 弱随机数（mt19937 种子 → 24B 密钥）
 
 ```powershell
-python $ctf mtscan --key-hex <1~24B 裸 hex> --seed-start 0 --seed-count 1000000 --twist 0
+python $ctf mtscan --key-hex <1~24B 裸 hex> --seed-start 0 --seed-count <题面种子上界> --twist 0
 # 命中行: "  ★ 命中 seed=N  key=..."
 # 复核: python $ctf mtscan --key-hex <key> --seed-start N --seed-count 1
+# 注意：--seed-count 默认 16777216 只覆盖 [0, 2^24)；题面上界更大（如时间戳日期）时必须按题面放大，
+#       否则"未命中"是正确结果而非故障。原生 CUDA 内核 2^25 种子约 2 ms，汇总行耗时以毫秒显示。
 ```
 
 ### 6.2 重复 XOR

@@ -1415,7 +1415,7 @@ def cmd_chacha(a):
         else:
             for h in hits:
                 print(f'  ★ 命中 #{h.get("index")} key={h.get("key")}')
-            print(f'[done] {done:,} 键 / {dt:.2f}s = {rate:.1f} K/s  '
+            print(f'[done] {done:,} 键 / {C.fmt_dt(dt)} = {rate:.1f} K/s  '
                   f'{"命中" if found else "未命中"}')
     else:
         raise ValueError('chacha 需要 --keys-file（候选密钥扫描）或 --brute（随机搜索演示）')

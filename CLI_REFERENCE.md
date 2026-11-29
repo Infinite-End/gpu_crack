@@ -166,7 +166,7 @@ python ctf.py mtscan --key-hex <1~24B hex> [--seed-start 0] [--seed-count 167772
 | 进度 | `[progress] mtscan {pct}%  {rate} M/s  ETA {t}s`（stderr，约每秒一行；`--no-progress` 关闭） |
 | 命中 | `  ★ 命中 seed={s}  key={hex}`（stdout；断点中陈旧/不符目标会丢弃并 `[warn]`） |
 | 未命中 | `  未命中` |
-| 汇总 | `[done] {n:,} 个种子 / {t:.2f}s = {rate} M seeds/s`（stderr） |
+| 汇总 | `[done] {n:,} 个种子 / {t} = {rate} M seeds/s`（stderr；`{t}` 低于 0.1 s 时显示为毫秒如 `1.9 ms`——原生 CUDA 内核整块扫描通常只需几毫秒，吞吐按实际耗时计算） |
 
 - 退出码：`0` 成功（未命中也是 0，靠输出判断）；`2` 参数/输入错误。
 - 示例：`python ctf.py mtscan --key-hex ac2f75c043fbc36709d315f2 --seed-start 0 --seed-count 100000000`
@@ -194,7 +194,7 @@ python ctf.py sboxscan --plain-hex <16B 倍数> --cipher-hex <等长> --key-hex 
 |---|---|
 | 起始 | `[scan] {65280} 种 (a,b) 组合，{nblocks} 块`（stderr） |
 | 命中验证 | `  ★ (a,b)=({x},{y})  全块验证=通过`（只输出全块验证通过的命中；其余丢弃并 `[warn]`） |
-| 汇总 | `[done] {n} 组合 / {t:.2f}s = {k} K/s`（stderr）；无命中时 `  未命中` |
+| 汇总 | `[done] {n} 组合 / {t} = {k} K/s`（stderr；`{t}` < 0.1 s 时为毫秒）；无命中时 `  未命中` |
 
 - 退出码：`0` 成功；`2` 长度/格式错误。
 - 示例：`python ctf.py sboxscan --plain-hex 67796c696b657b31323334353637387d --cipher-hex <32B hex> --key-hex <48B hex>`
@@ -214,7 +214,7 @@ python ctf.py ksscore --target-hex <L B hex> [--candidates 1048576]
 
 | 输出 | 形态 |
 |---|---|
-| 汇总 | `[done] {n:,} 候选 × {L}B / {t:.2f}s = {rate} M cand/s` |
+| 汇总 | `[done] {n:,} 候选 × {L}B / {t} = {rate} M cand/s`（`{t}` < 0.1 s 时为毫秒） |
 | 最佳 | `  最佳比特一致度 {score}/{L*8}   候选 {hex}` |
 
 - 退出码：`0`；`2`（空目标、`--candidates<=0`）。
@@ -237,7 +237,7 @@ python ctf.py lfsrscan --taps "25:10,11,24[;28:12,22,25 ...]" --bits <0/1 串> [
 |---|---|
 | 起始 | `[scan] {g} 组 LFSR，目标 {T} 拍` |
 | 每组 | `  组{i} (n={n}, taps={[...]}): 最佳 {m}/{T} 位` |
-| 汇总 | `[done] {trials*g:,} 组状态 × {T} 拍 / {t:.2f}s` |
+| 汇总 | `[done] {trials*g:,} 组状态 × {T} 拍 / {t}`（`{t}` < 0.1 s 时为毫秒） |
 
 - 退出码：`0`；`2`（bits 非 0/1、tap 越界、trials≤0、格式错误）。
 - 备注：LFSR 约定为右移 Fibonacci：`fb = xor(选中位)`，输出 `fb`，状态右移并补 `fb` 到最高位。
