@@ -7,9 +7,9 @@ description: GPU-accelerated, command-line CTF toolkit in this repository for ba
 
 | 文档属性 | 值 |
 |---|---|
-| 文档版本 | v3.5（2026-11-10） |
+| 文档版本 | v3.6（2026-11-29） |
 | 适用工具 | gpu_crack toolkit v2（仓库根目录） |
-| 校验状态 | `python -X utf8 verify_all.py` 六层全绿（doc_lint 50 / 模块 18+32+23 / 主框架 54 / consistency 45/45 / fuzz 17 类 / 统一入口+示例 7/7） |
+| 校验状态 | `python -X utf8 verify_all.py` 六层全绿（doc_lint 54 / 模块 18+32+23 / 主框架 54 / consistency 45/45 / fuzz 17 类 / 统一入口+示例 7/7） |
 | 配套文档 | `CLI_REFERENCE.md`（仓库根，规范性参数/输出/退出码）、`README.md`（仓库根）、`references/kernels.md`、`SKILL.en.md`（英文精简版） |
 | 内核清单 | 真源 `ctf_registry.py`（含 `VERSION`）；插件放 `plugins/*.py`（模块级 `KERNEL` 元数据），不改仓库即可扩展；插件不计入 30 个内置子命令 |
 

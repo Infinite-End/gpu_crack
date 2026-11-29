@@ -8,11 +8,11 @@
 
 | 文档属性 | 值 |
 |---|---|
-| 文档版本 | v3.5（2026-11-10） |
+| 文档版本 | v3.6（2026-11-29） |
 | 工具版本 | gpu_crack toolkit v2 |
-| 校验状态 | `python -X utf8 verify_all.py` 全绿（doc_lint 50 项 / 模块自测 18+32+23 项 / 主框架 54 项 / consistency 45/45 / fuzz 17 类 / 统一入口+示例 7/7） |
+| 校验状态 | `python -X utf8 verify_all.py` 全绿（doc_lint 54 项 / 模块自测 18+32+23 项 / 主框架 54 项 / consistency 45/45 / fuzz 17 类 / 统一入口+示例 7/7） |
 | 适用环境 | Windows + Python 3.15 + torch 2.14.1+cu130（无 torch 时自动回退 numpy） |
-| GitHub | https://github.com/Infinite-End/gpu_crack（**public / MIT**，tag `v3.5`） |
+| GitHub | https://github.com/Infinite-End/gpu_crack（**public / MIT**，tag `v3.6`） |
 | 配套文档 | [CLI_REFERENCE.md](CLI_REFERENCE.md)（**参数/输出/退出码以它为准**）、`skill/SKILL.md` 与 `skill/references/kernels.md` |
 | 许可证 | [MIT](LICENSE) |
 
@@ -336,6 +336,26 @@ python -X utf8 verify_all.py --quick --only doc,fuzz   # 快速/局部
 
 ## 12. 变更记录
 
+### v3.6（2026-11-29：encode 候选枚举与按路径解码、解释器感知 verify_all、CLI 重构）
+
+> 起因：用 DSH 技能插件做首轮真实端到端测试（新 agent 加载 `ctf-toolkit` 解题，并在三道 CI/CD Goat
+> 实验题上实战），暴露出工具/文档的数处问题，全部修复并补齐测试；`encode` 在「掩码绕过」场景下的盲区
+> 成为本版的主要新功能。
+
+- **`encode --all` / `--layers`（ctf_ext.py）**：自动判定只认 flag 特征，随机 token / PEM 会返回 `None`。
+  `--all` 列出全部候选及解码路径（`--json` 给全量；按深度 → 类型 → 可打印率 → 长度升序排序），
+  `--layers b64,reversed` 按指定链手动解；解码器收敛为 `_apply_layer` 单一真源。
+- **`verify_all.py` 解释器发现**：`CTF_PYTHON` → 当前 → 仓库 `.venv` → PATH → `py -0p`，选第一个能
+  `import numpy` 的；之前 PATH 上的 python 无 numpy 时 7/9 步骤报 `ModuleNotFoundError`。
+- **CLI 重构**：`ctf_cli.py` 共享 argparse 构建器；统一入口 `--help` 不再探测解释器；stdlib-only 插件
+  （bindiff / filehash）用当前解释器直跑；插件惰性发现；`tests/` unittest 进入 CI。
+- **文档修正**：mtscan 的字节约定（每字节 = 一个 32 位输出的低 8 位）与 twist=0 语义（对初始状态 temper、
+  不 twist）；mt19937 示例改为纯 Python 独立参考实现 + 固定向量，新增 `--twist 1` 示例（7/7）；
+  SKILL §2 预检改为 `selfcheck` + 看 `[backend]` 行，不再用裸 `import torch` 误判。
+- **输出**：`[done]` 耗时 <0.1 s 显示毫秒（原生内核 2^25 种子 1.9 ms，不再显示为 0.00s）；
+  ctf_tools chacha 的 torch 只读数组 UserWarning 消除。
+- 验证：verify_all 9/9；doc_lint 54 项；GitHub Actions 3.11/3.12 双矩阵 success。
+
 ### v3.5（2026-11-10：GPU 利用率提升）
 
 > 起因：用户反馈「工具对 GPU 的使用率不够高」。基线实测（nvidia-smi 采样）除 mtscan twist=1 外
@@ -493,7 +513,7 @@ python -X utf8 verify_all.py --quick --only doc,fuzz   # 快速/局部
 
 ## 13. GitHub 仓库与跨机使用
 
-- 仓库：https://github.com/Infinite-End/gpu_crack （**public / 开源**），标签 `v3.5`。
+- 仓库：https://github.com/Infinite-End/gpu_crack （**public / 开源**），标签 `v3.6`。
 - 仓库根目录 = 本目录。`skill/` 是 skill 定义（`SKILL.md` / `SKILL.en.md` / `references/kernels.md` / `scripts/ctf.py` / `agents/openai.yaml`）的**同步副本**；
   修改 skill 源后需同步到 `skill/`，`doc_lint.py` 会校验镜像一致性。
 - 在其它机器/其它模型上使用：
