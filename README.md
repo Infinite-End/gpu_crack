@@ -289,7 +289,7 @@ python -X utf8 verify_all.py --quick --only doc,fuzz   # 快速/局部
 | 原生 CUDA 加速 | 依赖 torch 安装目录里的 NVRTC dll（本机 torch 自带）；缺失/加载失败自动回退 torch/numpy 并在运行期失败时 `[warn]`；`GPU_CRACK_NO_NATIVE=1` 可静默关闭 |
 | 端到端吞吐 | CLI 启动约 2.3 s（Python+torch import）；短任务端到端被启动地板支配，批量/长扫描才体现 GPU 加速 |
 | `xorbrute` | 只支持 1~3 字节密钥；密文 <8 字节时打分不可靠；4 字节直接拒绝（内存爆炸）；GPU 路径（torch-cuda）的并列分次序已显式化为「分数降序、候选序号降序」，跨版本同分候选次序可能变化 |
-| `encode` | 只在结果含 flag 特征时返回「最终结果」；否则只打印中间候选（不硬凑） |
+| `encode` | 只在结果含 flag 特征时返回「最终结果」；否则只打印中间候选（不硬凑）。随机 token / PEM 这类不像 flag 的结果自动判定为 None 时：`--all` 列出全部候选及解码路径（`--json` 给全量），`--layers b64,reversed` 按路径手动解 |
 | `gadgets` | 只回溯结尾指令前 32 字节窗口（含结尾指令 33~35 字节）；`f3 c3`（rep ret）等前缀结尾不单独枚举；仅 x86-64/i386，不支持 arm64 |
 | `stegscan` | JPEG 尾部用 `rfind(FFD9)`：尾部数据含 FFD9 时长度偏小、以 FFD9 结尾时**漏报**（PNG 已改为 chunk 链，无此问题）；不解析 iTXt/zTXt、不校验 PNG chunk CRC |
 | `lsb` | 16-bit **彩色/带 alpha** PNG 受 Pillow 解码限制只能看高 8 位（16-bit 灰度已完整支持）；P 模式只扫调色板索引，不扫调色板 RGB 颜色值；只扫 bit0~2 |

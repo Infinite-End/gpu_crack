@@ -46,7 +46,7 @@ does wins. If none qualifies, the current interpreter is used and GPU kernels fa
 | encrypted ZIP | `zipbrute` (wordlist or mask) |
 | ECC public key with a small private key | `eccscan` (secp256k1 / P-256, ~1.1 M keys/s per core) |
 | RSA modulus + ciphertext, unknown attack | `rsa` (tries five attacks in cost order) |
-| unknown encoding layers | `encode`, `crc32` |
+| unknown encoding layers | `encode`; when the auto verdict is `None` (random token / PEM does not look like a flag), `encode --all` lists every candidate path and `encode --layers b64,reversed` applies one by hand |
 | image with suspected LSB stego | `stegscan` then `lsb` |
 | file with appended/embedded data | `stegscan` |
 | two images that differ | `imgdiff` |

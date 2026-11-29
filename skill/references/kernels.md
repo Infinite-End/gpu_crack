@@ -28,7 +28,7 @@
 | LCG 参数恢复/预测 | `ctf_ext.py lcg` | `--mod` 支持 `2**32` |
 | MD5 口令爆破 | `ctf_ext.py md5` | `--charset/--max-len`，含空口令 |
 | RSA 未知攻击 | `ctf_ext.py rsa` | 五连：小因子→Wiener→Fermat→rho→p-1 |
-| 未知编码层 | `ctf_ext.py encode` | BFS 深度 4；无 flag 特征只打印候选 |
+| 未知编码层 | `ctf_ext.py encode` | BFS 深度 4；自动判定只认 flag 特征，随机 token/PEM 返回 None 时 `--all` 列全部候选路径、`--layers b64,reversed` 按路径手动解 |
 | MAC/签名可伪造（哈希长度扩展） | `ctf_ext.py mdext` | 需已知原消息长度；MD5 16B / SHA-1 20B 摘要 |
 | 已知输出比特流、要反推 LFSR | `ctf_ext.py bm` | Berlekamp-Massey，需 ≥2L 位；与 `lfsrscan` 互补 |
 | 加密 ZIP 口令 | `ctf_ext.py zipbrute` | 字典或掩码；仅 ZipCrypto，WinZip AES 未支持 |

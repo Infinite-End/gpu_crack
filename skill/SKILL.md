@@ -79,7 +79,7 @@ python $ctf <子命令> --help
 | 伪随机输出预测 | `lcg` | `mtscan`（mt19937） |
 | MD5 口令 | `md5` | — |
 | RSA 模数+密文 | `rsa`（五连攻击） | 库函数共模/广播 |
-| 未知编码层 | `encode` | — |
+| 未知编码层 | `encode` | 自动判定返回 None（随机 token / PEM 不像 flag）时：`encode --all` 看候选路径 → `encode --layers b64,reversed` 按路径手动解 |
 | 哈希长度扩展（伪造 MAC/签名） | `mdext`（MD5 / SHA-1） | — |
 | 只有输出比特流，要反推 LFSR | `bm`（Berlekamp-Massey） | `lfsrscan`（已知抽头时） |
 | 加密 ZIP 口令 | `zipbrute`（字典/掩码） | — |
@@ -135,6 +135,14 @@ python $ctf rsa --n <十进制/0x/裸 hex> --e 65537 --c <同格式>
 python $ctf stegscan --file chal.png     # 先看尾附加/内嵌 magic
 python $ctf lsb --img chal.png           # 再看 LSB 候选（score 降序）
 # 复核: 用 score/通道/位序参数自己重算提取位流 → 解码文本
+```
+
+### 6.5 掩码绕过的密文（CI/CD 流水线 `rev | base64`）
+
+```powershell
+python $ctf encode --data <控制台里的 blob> --all            # 自动判定多半 None；看候选路径有没有 b64/reversed
+python $ctf encode --data <blob> --layers b64,reversed --json # 按路径手动解，取 result_text
+# 复核: python -c "import base64,sys;print(base64.b64decode(sys.argv[1])[::-1])" <blob>
 ```
 
 ## 7. 质量门禁（仅当你要修改工具箱代码时）

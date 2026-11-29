@@ -223,10 +223,18 @@ def ext_parser(*, prog=None):
     p.add_argument('--e', type=int, default=65537, help='公开指数，默认 65537（>=3 的奇数）')
     p.add_argument('--c', required=True, help='密文：十进制/0x/裸 hex')
 
-    p = sub.add_parser('encode', help='多层编码 BFS 自动解码')
+    p = sub.add_parser('encode', help='多层编码 BFS 自动解码（--all 列候选路径；--layers 按路径手动解）')
     enc = p.add_mutually_exclusive_group(required=True)
     enc.add_argument('--data-hex', help='数据以裸 hex 给出')
     enc.add_argument('--data', help='数据以原始文本给出（UTF-8）')
+    mode = p.add_mutually_exclusive_group()
+    mode.add_argument('--all', action='store_true',
+                      help='列出全部候选及其解码路径（不因命中 flag 提前停止）；自动判定对随机 token/PEM '
+                           '会返回 None，用本项看路径再用 --layers 解')
+    mode.add_argument('--layers', help='按给定路径手动解码，逗号分隔，如 b64,reversed,b64；'
+                                       '层名 hex/b64/b32/rot13/rot47/url/reversed/xor<kk>')
+    p.add_argument('--depth', type=int, help='BFS 最大深度（默认 4；--all 默认 3；范围 1~6）')
+    p.add_argument('--top', type=int, default=40, help='--all 最多显示条数，默认 40')
 
     p = sub.add_parser('mdext', help='MD5 / SHA-1 哈希长度扩展')
     p.add_argument('--algo', default='md5', choices=['md5', 'sha1'], help='哈希算法，默认 md5')

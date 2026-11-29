@@ -565,14 +565,25 @@ python ctf.py rsa --n <整数> [--e 65537] --c <整数>
 ### 3.8 `encode` — 多层编码 BFS 解码
 
 ```
-python ctf.py encode (--data-hex <hex> | --data <原始文本>)
+python ctf.py encode (--data-hex <hex> | --data <原始文本>) [--all [--depth N] [--top M] | --layers <路径>]
 ```
+
+| 参数 | 必填 | 默认 | 说明 |
+|---|---|---|---|
+| `--data-hex` / `--data` | ✅ 二选一 | — | 输入：裸 hex / UTF-8 文本 |
+| `--all` | ❌ | — | 列出全部候选及其解码路径（不因命中 flag 提前停止）；按深度 → 类型（flag / PEM / 文本）→ 可打印率 → 长度升序排序；`--json` 时 `candidates` 数组给**全量**（含 `path` / `result_hex` / `preview`） |
+| `--layers` | ❌ | — | 按给定路径手动解码，逗号分隔，如 `b64,reversed,b64`；层名 `hex` `b64` `b32` `rot13` `rot47` `url` `reversed` `xor<kk>`（`kk` 十六进制单字节密钥） |
+| `--depth` | ❌ | `4`（`--all` 为 `3`） | BFS 最大深度，`1~6` |
+| `--top` | ❌ | `40` | `--all` 可读文本最多显示条数（不影响 `--json`） |
 
 - 解码器：hex / b64 / b32（大小写不敏感）/ rot13 / rot47 / url / 反转 / 单字节 XOR；
   flag 特征识别大小写不敏感（`FLAG{...}` 也识别，且避免把普通单词前缀误报）。
+- **自动判定只认 flag 特征**：随机 token、PEM、哈希等"可打印但不像 flag"的结果会得到 `结果=None`——
+  这是设计行为，不是解码失败。此时 `--all` 看候选路径，再用 `--layers` 精确解出。典型场景是 CI/CD 流水线里
+  绕过 Jenkins 掩码的 `rev | base64`：`encode --data <blob> --layers b64,reversed`。
 - 输出：`  depth {k}: ...` 候选行；命中时 `[decode] 路径={['b64','hex']}` + `  结果=b'flag{...}'`；
-  无 flag 特征时结果可能为 None（只打印候选，属正常行为）；`--quiet` 抑制诊断。
-- 退出码：`0`；`2` 参数错误。
+  `--layers` 结果可打印时额外给 `文本=...`，`--json` 下含 `result_hex` 与 `result_text`；`--quiet` 抑制诊断。
+- 退出码：`0`；`2` 参数错误（未知层名、路径无法应用、`--depth` 越界）。
 
 ---
 

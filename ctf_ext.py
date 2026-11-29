@@ -11,7 +11,8 @@ ctf_ext.py — CTF 算法族内核（与 gpu_crack.py 共用后端）
   lcg        LCG 参数恢复 / 状态预测（--mod 支持 2**32 等表达式）
   md5        MD5 批量哈希 / 口令爆破（含空口令；torch-cuda 下爆破走 GPU 批处理，无 CUDA 自动回退 hashlib）
   rsa        RSA 多攻击自动尝试：小因子 → Wiener → Fermat → rho → p-1（结果经 m^e≡c 校验）
-  encode     多层编码 BFS 自动解码（hex/b64/b32/url/rot13/rot47/反转/单字节 XOR）
+  encode     多层编码 BFS 自动解码（hex/b64/b32/url/rot13/rot47/反转/单字节 XOR；
+             自动判定只认 flag 特征，随机 token/PEM 返回 None 时用 --all 看路径、--layers 按路径手动解）
   selftest   已知向量自测（失败时退出码 = 失败项数）
 
 全局参数（必须写在子命令之前）
@@ -35,6 +36,8 @@ ctf_ext.py — CTF 算法族内核（与 gpu_crack.py 共用后端）
   python ctf_ext.py md5    --target 900150983cd24fb0d6963f7d28e17f72 --charset abc --max-len 4
   python ctf_ext.py rsa    --n <hex> --e 65537 --c <hex>
   python ctf_ext.py encode --data-hex 666c61677b746573747d   (或 --data "flag{test}")
+  python ctf_ext.py encode --data <blob> --all                # 自动判定 None 时：列出全部候选及路径
+  python ctf_ext.py encode --data <blob> --layers b64,reversed # 按路径手动解（如 CI/CD 掩码绕过 rev|base64）
 
 完整参数/输出/退出码见 CLI_REFERENCE.md。
 """
@@ -903,39 +906,52 @@ def _decrypt_with_pq(n, e, c, p, q):
 # =====================================================================
 # 多层编码自动解码
 # =====================================================================
+_FIXED_DECODERS = ('hex', 'b64', 'b32', 'rot13', 'rot47', 'url', 'reversed')
+
+
+def _apply_layer(data: bytes, name: str) -> bytes:
+    """按名字应用单个解码器——BFS（_try_decoders）与 `encode --layers` 的单一真源。
+
+    层名：hex / b64 / b32 / rot13 / rot47 / url / reversed / xor<kk>（kk 为十六进制单字节密钥）。
+    无法应用或结果为空时抛 ValueError（调用方决定是跳过还是 rc=2）。
+    """
+    import base64
+    import urllib.parse
+    s = data.strip()
+    if name == 'hex':
+        if len(s) % 2 or not all(chr(b) in '0123456789abcdefABCDEF' for b in s):
+            raise ValueError('不是偶数长度的纯十六进制')
+        r = bytes.fromhex(s.decode())
+    elif name == 'b64':
+        r = base64.b64decode(s + b'=' * (-len(s) % 4))
+    elif name == 'b32':
+        r = base64.b32decode(s + b'=' * (-len(s) % 8), casefold=True)
+    elif name == 'rot13':
+        r = bytes([_rot13(b) for b in s])
+    elif name == 'rot47':
+        r = bytes([(33 + (b - 33 + 47) % 94) if 33 <= b <= 126 else b for b in s])
+    elif name == 'url':
+        r = urllib.parse.unquote_to_bytes(s)
+    elif name == 'reversed':
+        r = s[::-1]
+    elif len(name) == 5 and name.startswith('xor'):
+        r = bytes(b ^ int(name[3:], 16) for b in s)
+    else:
+        raise ValueError(f'未知解码器 {name!r}')
+    if not r:
+        raise ValueError('解码结果为空')
+    return r
+
+
 def _try_decoders(data: bytes):
     """返回 [(名字, 结果bytes)]"""
     out = []
+    for name in _FIXED_DECODERS:
+        try:
+            out.append((name, _apply_layer(data, name)))
+        except Exception:
+            pass
     s = data.strip()
-    # hex
-    if len(s) % 2 == 0 and all(chr(b) in '0123456789abcdefABCDEF' for b in s):
-        try:
-            out.append(('hex', bytes.fromhex(s.decode())))
-        except Exception:
-            pass
-    # base64 / base32（b32 允许小写字母）
-    import base64
-    for name in ('b64', 'b32'):
-        try:
-            if name == 'b64':
-                r = base64.b64decode(s + b'=' * (-len(s) % 4))
-            else:
-                r = base64.b32decode(s + b'=' * (-len(s) % 8), casefold=True)
-            if r:
-                out.append((name, r))
-        except Exception:
-            pass
-    # rot13 / rot47
-    out.append(('rot13', bytes([_rot13(b) for b in s])))
-    out.append(('rot47', bytes([(33 + (b - 33 + 47) % 94) if 33 <= b <= 126 else b for b in s])))
-    # URL（unquote_to_bytes 可直接吃 bytes，非 ASCII 字节不会被二次 UTF-8 编码破坏）
-    try:
-        import urllib.parse
-        out.append(('url', urllib.parse.unquote_to_bytes(s)))
-    except Exception:
-        pass
-    # 反转
-    out.append(('reversed', s[::-1]))
     # 单字节异或：只保留可打印率高且带 flag 特征的，按得分取前 8（避免淹没 BFS 前沿）
     xor_cands = []
     for k in range(1, 256):
@@ -968,30 +984,40 @@ def _looks_flag(b):
     return b'flag{' in low or b'ctf{' in low or b'gylike{' in b or b'EAI{' in b
 
 
-def auto_decode(data, max_depth=4, verbose=True, log=None):
+def auto_decode(data, max_depth=4, verbose=True, log=None, collect=None):
     """广度优先多层解码，优先返回像 flag 的结果。
 
     log: 诊断行回调（cmd_encode 用它转发到 _diag，避免 --json/--quiet 污染 stdout）。
+    collect: 给定列表时追加全部候选 (路径, bytes)，且**不**因命中 flag 提前返回（`encode --all` 用）；
+             返回值仍是第一个像 flag 的候选。
+    自动判定只认 flag 特征（_looks_flag）：随机 token / PEM 这类"可打印但不像 flag"的结果会返回
+    (None, None)——这是设计行为，兜底是 `--all`（看路径）与 `--layers`（按路径手动解）。
     """
     emit = log if log is not None else (print if verbose else None)
     frontier = [(data, [])]
     seen = {data}
+    found = (None, None)
     for depth in range(max_depth):
         nxt = []
         for cur, path in frontier:
-            if _looks_flag(cur):
-                return cur, path
+            if _looks_flag(cur) and found[0] is None:
+                found = (cur, path)
             for name, res in _try_decoders(cur):
                 if res in seen or len(res) == 0:
                     continue
                 seen.add(res)
-                nxt.append((res, path + [name]))
-                if _looks_flag(res):
-                    return res, path + [name]
+                p = path + [name]
+                nxt.append((res, p))
+                if collect is not None:
+                    collect.append((p, res))
+                if _looks_flag(res) and found[0] is None:
+                    found = (res, p)
+            if found[0] is not None and collect is None:
+                return found
         if emit:
             emit(f'  depth {depth+1}: {len(nxt)} 个候选, 示例 {nxt[:3]}')
         frontier = nxt[:200]
-    return None, None
+    return found
 
 
 # =====================================================================
@@ -1381,6 +1407,29 @@ def cmd_selftest(a):
     got, path = auto_decode(base64.b64encode(b'FLAG{upper_case}'), verbose=False)
     ok = got == b'FLAG{upper_case}' and not _looks_flag(b'2 S|kureai{U~p{om2 Kci{d')
     print(f'[encode 大写 FLAG] {"PASS" if ok else "FAIL"}  路径={path}')
+    fails += not ok
+
+    # encode --layers / --all：自动判定只认 flag 特征，对随机 token 失明（CI/CD 掩码绕过的 rev|base64
+    # 就是这种形态）；必须能 --all 看到路径、--layers 按路径手动解出来，坏层名干净 rc=2
+    secret = b'xaab4x4Ot6TQHQFnK7BCEUUW'
+    blob = base64.b64encode(secret[::-1]).decode()
+    got_auto, _ = auto_decode(blob.encode(), verbose=False)
+    _, jl = _json_lines(lambda: cmd_encode(_NS(data_hex=None, data=blob, layers='b64,reversed',
+                                                all=False, depth=None, top=40)))
+    o = json.loads(jl[0]) if len(jl) == 1 else {}
+    ok_layers = o.get('result_hex') == secret.hex() and o.get('result_text') == secret.decode()
+    _, jl2 = _json_lines(lambda: cmd_encode(_NS(data_hex=None, data=blob, layers=None,
+                                                 all=True, depth=2, top=10)))
+    o2 = json.loads(jl2[0]) if len(jl2) == 1 else {}
+    paths = [c['path'] for c in o2.get('candidates', [])]
+    ok_all = ['b64', 'reversed'] in paths and o2.get('found') is False and got_auto is None
+    ok_bad = (_expect_rc2(lambda: cmd_encode(_NS(data_hex=None, data=blob, layers='b64,nope',
+                                                 all=False, depth=None, top=40)))
+              and _expect_rc2(lambda: cmd_encode(_NS(data_hex=None, data=blob, layers=None,
+                                                     all=True, depth=9, top=10))))
+    ok = ok_layers and ok_all and ok_bad
+    print(f'[encode --layers/--all] {"PASS" if ok else "FAIL"}  auto={got_auto!r} '
+          f'layers={ok_layers} all={ok_all} rc2={ok_bad}')
     fails += not ok
 
     # ECC 标量边界：负标量/零标量给干净异常，而不是静默算错或死循环
@@ -2039,13 +2088,74 @@ def cmd_rsa(a):
                 'steps': steps, 'text': text})
 
 
+def _printable_ratio(b):
+    return sum(32 <= c < 127 or c in (9, 10, 13) for c in b) / max(1, len(b))
+
+
+def _encode_layers(a, data):
+    """`--layers`：按给定路径手动解码——自动判定对随机 token / PEM 失明时的兜底。"""
+    cur, trail = data, []
+    for name in [x.strip() for x in a.layers.split(',') if x.strip()]:
+        try:
+            cur = _apply_layer(cur, name)
+        except Exception as exc:                      # noqa: BLE001  —— 任何一层失败都是干净的 rc=2
+            _err(f'--layers 第 {len(trail) + 1} 层 {name!r} 无法应用：{exc}'
+                 f'（可用：hex/b64/b32/rot13/rot47/url/reversed/xor<kk>）')
+        trail.append(name)
+    text = cur.decode('utf-8', 'replace') if _printable_ratio(cur) >= 0.9 else None
+    found = _looks_flag(cur)
+    result = f'\n[decode] 路径={trail}\n  结果={cur!r}' + (f'\n  文本={text!r}' if text is not None else '')
+    C.emit({'event': 'hit' if found else 'result', 'kind': 'encode', 'found': found, 'path': trail,
+            'result_hex': cur.hex(), 'result_text': text, 'text': result})
+
+
+def _encode_all(a, data):
+    """`--all`：枚举全部候选及其路径（不因命中 flag 提前停止），供人工/程序挑选后再用 `--layers` 精确解码。"""
+    depth = a.depth if a.depth is not None else 3
+    cands = []
+    found, found_path = auto_decode(data, max_depth=depth, verbose=False, log=None, collect=cands)
+    rows = []
+    for path, res in cands:
+        pr = _printable_ratio(res)
+        kind = ('flag' if _looks_flag(res) else
+                'pem' if b'-----BEGIN' in res else
+                'text' if pr >= 0.95 and len(res) >= 4 else '')
+        rows.append({'depth': len(path), 'path': path, 'kind': kind, 'printable': round(pr, 3),
+                     'len': len(res), 'result_hex': res[:512].hex(), 'truncated': len(res) > 512,
+                     'preview': res[:72].decode('utf-8', 'replace') if pr >= 0.6 else None})
+    order = {'flag': 0, 'pem': 1, 'text': 2, '': 3}
+    # 同档内长度升序：真实解码通常让数据变短，rot13/rot47/xor 等噪声变换不改变长度
+    rows.sort(key=lambda r: (r['depth'], order[r['kind']], -r['printable'], r['len']))
+    top = max(1, int(a.top))
+    shown = rows[:top]
+    verdict = (f'命中 {found_path!r}' if found is not None
+               else '无 flag 特征（随机 token / PEM 请按路径用 --layers 解）')
+    lines = [f'[decode] 候选 {len(rows)} 条（深度 ≤{depth}），显示前 {len(shown)} 条（--top 调整，--json 给全量）；'
+             f'自动判定：{verdict}']
+    for r in shown:
+        pv = f'  {r["preview"]!r}' if r['preview'] is not None else ''
+        lines.append(f'  d{r["depth"]} {"/".join(r["path"]):<26} [{r["kind"] or "-":<4}] '
+                     f'print={r["printable"]:.2f} len={r["len"]:<5}{pv}')
+    C.emit({'event': 'hit' if found is not None else 'result', 'kind': 'encode',
+            'found': found is not None, 'path': found_path, 'total': len(rows),
+            'candidates': rows,          # JSON 给全量，便于程序筛选路径；--top 只裁剪上面的可读文本
+            'text': '\n'.join(lines)})
+
+
 def cmd_encode(a):
     if a.data_hex is not None:
         data = _hex_arg(a.data_hex, '--data-hex')
     else:
         data = a.data.encode('utf-8')
+    depth = getattr(a, 'depth', None)
+    if depth is not None and not 1 <= depth <= 6:
+        _err(f'--depth 须在 1~6，收到 {depth}')
+    if getattr(a, 'layers', None):
+        return _encode_layers(a, data)
+    if getattr(a, 'all', False):
+        return _encode_all(a, data)
     steps = []
-    got, path = auto_decode(data, verbose=False, log=steps.append)
+    got, path = auto_decode(data, max_depth=depth or 4, verbose=False, log=steps.append)
     for line in steps:
         _diag(line)
     result = f'\n[decode] 路径={path}\n  结果={got!r}'
