@@ -26,27 +26,37 @@
 退出码：0 = ALL PASS；1 = 有失败项。
 """
 import ast
+import contextlib
 import glob
+from ctf_cli import PARSERS
+import io
 import os
 import re
 import subprocess
 import sys
+import tokenize
 
 PY = sys.executable
 ROOT = os.path.dirname(os.path.abspath(__file__))
 # 可选：外部 skill 源目录；设置 CTF_SKILL_SRC 后额外校验仓库内 skill/ 镜像与之逐字节一致
 SRC_SKILL = os.environ.get('CTF_SKILL_SRC', '')
-# 仓库内优先用 skill/ 镜像，否则回退到 CTF_SKILL_DIR
+# 支持仓库的 skill/ 子目录，以及安装包把技能和工具箱放在同一级的布局。
+REPO_SKILL = os.path.join(ROOT, 'skill')
+PACKAGED = os.path.isfile(os.path.join(ROOT, 'SKILL.md')) and not os.path.isdir(REPO_SKILL)
 SKILL = os.environ.get('CTF_SKILL_DIR', '')
 if not SKILL:
-    SKILL = os.path.join(ROOT, 'skill') if os.path.isdir(os.path.join(ROOT, 'skill')) else SRC_SKILL
+    if os.path.isdir(REPO_SKILL):
+        SKILL = REPO_SKILL
+    elif PACKAGED:
+        SKILL = ROOT
+    else:
+        SKILL = SRC_SKILL
 CTF = os.path.join(SKILL, 'scripts', 'ctf.py')
 DOCS = [os.path.join(ROOT, 'README.md'),
         os.path.join(ROOT, 'CLI_REFERENCE.md'),
         os.path.join(SKILL, 'SKILL.md'),
         os.path.join(SKILL, 'references', 'kernels.md')]
 ENV = dict(os.environ, PYTHONIOENCODING='utf-8', PYTHONUTF8='1')
-CTF_PY_SRC = os.path.join(ROOT, 'ctf_registry.py')
 
 FAIL = []
 
@@ -61,6 +71,42 @@ def run(args, timeout=300):
     r = subprocess.run([PY, '-X', 'utf8'] + args, capture_output=True, text=True,
                        timeout=timeout, encoding='utf-8', errors='replace', env=ENV)
     return r.returncode, r.stdout + r.stderr
+
+
+def _parser_flags(script, subcommands):
+    """Run the same argparse help path as the CLI without starting a process per command."""
+    parser = PARSERS[script](prog=script)
+    flags, failures = set(), []
+    for command in [[], *([name] for name in subcommands)]:
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            try:
+                parser.parse_args([*command, '--help'])
+            except SystemExit as exc:
+                rc = exc.code
+            else:
+                rc = None
+        if rc == 0:
+            flags.update(FLAG_RE.findall(out.getvalue()))
+        else:
+            failures.append((' '.join(command) or '(root)', rc, out.getvalue().strip()))
+    return flags, failures
+
+
+def _declared_flags(path):
+    """Read literal argparse options from source without executing the script."""
+    with tokenize.open(path) as source:
+        tree = ast.parse(source.read(), filename=path)
+    flags = set()
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        if not isinstance(node.func, ast.Attribute) or node.func.attr != 'add_argument':
+            continue
+        for arg in node.args:
+            if isinstance(arg, ast.Constant) and isinstance(arg.value, str) and FLAG_RE.fullmatch(arg.value):
+                flags.add(arg.value)
+    return flags
 
 
 def _literal_assign(path, name):
@@ -103,7 +149,7 @@ print('version source: ctf_registry.VERSION =', VERSION or '（缺失）')
 
 # 子命令清单的真源在 ctf_registry.py；这里按脚本反查，避免两处名单漂移
 try:
-    SCRIPTS = {script: ['selftest'] + list(names)
+    SCRIPTS = {script: list(names) if script == 'gpu_crack.py' else ['selftest', *names]
                for script, names in REG.BY_SCRIPT.items()}
 except Exception:                                     # 注册表缺失时退回内置表
     SCRIPTS = {'gpu_crack.py': ['bench', 'mtscan', 'sboxscan', 'ksscore', 'lfsrscan'],
@@ -136,38 +182,34 @@ if os.path.isdir(SRC_SKILL) and os.path.isdir(os.path.join(ROOT, 'skill')) \
         check('skill mirror in sync: ' + rel, same, 'copy %s -> skill/%s' % (src, rel))
 
 # ---------- 1. 实际参数集合 ----------
-flags = set()
+flags = {'--help'}
 for script, subs in SCRIPTS.items():
-    rc, out = run([os.path.join(ROOT, script), '--help'])
-    flags |= set(FLAG_RE.findall(out))
-    for sub in subs:
-        rc, out = run([os.path.join(ROOT, script), sub, '--help'])
-        flags |= set(FLAG_RE.findall(out))
-flags.add('--help')
+    try:
+        declared, failures = _parser_flags(script, subs)
+        flags.update(declared)
+    except Exception as exc:
+        failures = [f'{type(exc).__name__}: {exc}']
+    check(f'CLI help succeeds: {script}', not failures, failures)
 
-# 追加扫描仓库脚本里直接声明的选项（consistency.py --fuzz / bench --markdown /
-# verify_all.py --quick / examples --check 等不在子命令表里的选项也要算作"真实存在"）
-_scan_files = sorted(glob.glob(os.path.join(ROOT, '*.py')))
-_scan_files += [os.path.join(ROOT, 'examples', 'make_examples.py')]
-for _py in _scan_files:
-    if not os.path.exists(_py):
+# 仓库自检、构建脚本与示例的选项不属于内置子命令。
+aux_scripts = sorted(glob.glob(os.path.join(ROOT, '*.py')))
+aux_scripts.append(os.path.join(ROOT, 'examples', 'make_examples.py'))
+for path in aux_scripts:
+    if os.path.basename(path) in SCRIPTS or not os.path.isfile(path):
         continue
-    with open(_py, encoding='utf-8') as _fh:
-        for _opt in re.findall(r"add_argument\(\s*['\"]--([\w-]+)", _fh.read()):
-            flags.add('--' + _opt)
+    try:
+        flags.update(_declared_flags(path))
+    except (OSError, SyntaxError, UnicodeError, ValueError) as exc:
+        check(f'read CLI declarations: {os.path.basename(path)}', False, str(exc))
 
+# ---------- 2. 文档中的参数必须存在（含插件静态声明的参数） ----------
+PLUGINS = {p.name: p.path for p in REG.discover_plugins(ROOT)} if REG is not None else {}
+for path in PLUGINS.values():
+    try:
+        flags.update(_declared_flags(path))
+    except (OSError, SyntaxError, UnicodeError, ValueError) as exc:
+        print(f'[warn] 无法读取插件参数 {os.path.basename(path)}: {exc}', file=sys.stderr)
 print('actual flags (%d)\n' % len(flags))
-
-# ---------- 2. 文档中的参数必须存在（含插件自身声明的参数） ----------
-PLUGINS = {}
-try:
-    PLUGINS = {p.name: p.path for p in REG.discover_plugins(ROOT)}
-except Exception:
-    PLUGINS = {}
-for name, path in PLUGINS.items():
-    rc, out = run([path, '--help'], timeout=60)
-    for _opt in re.findall(r'--[a-zA-Z][a-zA-Z0-9-]*', out):
-        flags.add(_opt)
 
 for doc, text in doc_text.items():
     bad = sorted({f for f in FLAG_RE.findall(text) if f not in flags})
@@ -204,8 +246,8 @@ for text in doc_text.values():
 def _resolve_ref(ref):
     """把文档中的相对引用解析为磁盘路径（skill/* -> 仓库根，references|scripts -> skill 目录）。"""
     r = ref.replace('\\', '/')
-    if r.startswith('skill/'):
-        return os.path.join(ROOT, r)
+    if PACKAGED and r.startswith('skill/'):
+        return os.path.join(ROOT, r.removeprefix('skill/'))
     if r.startswith(('references/', 'scripts/')):
         return os.path.join(SKILL, r)
     return os.path.join(ROOT, r)
@@ -248,7 +290,8 @@ check('release tag matches source version', tag_versions <= {VERSION},
 # ---------- 8. 统一入口 help ----------
 rc, out = run([CTF, 'help'])
 missing_help = [s for s in functional if s not in out]
-check('dispatcher help lists all subcommands', not missing_help, missing_help)
+check('dispatcher help lists all subcommands', rc == 0 and not missing_help,
+      missing_help if rc == 0 else (rc, out))
 
 # ---------- 9. 部署回退表 == 注册表（单点真源，防 skill 单独部署漂移） ----------
 embedded_scripts = _literal_assign(CTF, '_EMBEDDED_SCRIPTS')
@@ -292,14 +335,10 @@ if REG is not None:
 else:
     check('CLI_REFERENCE global matrix checked', False, 'ctf_registry 不可用')
 
-# ---------- 11. 示例插件在文档中被提及 ----------
-plugin_names = sorted(PLUGINS)
-if plugin_names:
+# ---------- 11. 随仓示例插件在文档中被提及 ----------
+if os.path.isfile(os.path.join(ROOT, 'plugins', 'morse_decode.py')):
     all_doc = '\n'.join(doc_text.values())
-    missing_plugins = [n for n in plugin_names if n not in all_doc]
-    check('plugins mentioned in docs', not missing_plugins, missing_plugins)
-else:
-    check('plugins mentioned in docs', True, '')
+    check('bundled morse plugin mentioned in docs', bool(re.search(r'\bmorse\b', all_doc)))
 
 # ---------- 12. 新增验证入口的文档引用（存在即要求被文档提到） ----------
 for fname in ('verify_all.py', 'fuzz_kernels.py'):

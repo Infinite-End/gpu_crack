@@ -131,7 +131,7 @@ _EMBEDDED_GLOBALS = {
 
 SCRIPTS = dict(_EMBEDDED_SCRIPTS)
 GLOBALS_OF = dict(_EMBEDDED_GLOBALS)
-PLUGINS = {}
+PLUGINS = None
 GROUPS = {}
 try:                                     # 插件/注册表只在本仓库内可用，部署副本会自动跳过
     if TOOLKIT not in sys.path:
@@ -141,12 +141,18 @@ try:                                     # 插件/注册表只在本仓库内可
     SCRIPTS = dict(_REG.SCRIPTS)
     GLOBALS_OF = dict(_REG.SCRIPT_GLOBALS)
     GROUPS = _REG.groups()
-    try:
-        PLUGINS = {p.name: p.path for p in _REG.discover_plugins(TOOLKIT)}
-    except Exception:                    # noqa: BLE001  —— 插件坏了不影响内置内核
-        PLUGINS = {}
 except Exception:                        # noqa: BLE001  —— 任何异常都退回内置表，保证可用
     GROUPS = {}
+
+def _plugins():
+    global PLUGINS
+    if PLUGINS is None:
+        try:
+            PLUGINS = {p.name: p for p in _REG.discover_plugins(TOOLKIT)}
+        except Exception:  # A standalone dispatcher or broken plugin directory.
+            PLUGINS = {}
+    return PLUGINS
+
 
 # 解释器探测结果缓存（进程内，按 CTF_PYTHON 取值区分）
 _PICKED = {}
@@ -584,7 +590,7 @@ def main(argv=None) -> int:
     if mod in ('help', '-h', '--help'):
         return _cmd_help(rest)
 
-    if mod not in SCRIPTS and mod not in PLUGINS:
+    if mod not in SCRIPTS and mod not in _plugins():
         if mod.startswith('-'):
             print(f'[错误] 未知全局参数 {mod}；全局参数: {" ".join(GLOBAL_OPTS)}', file=sys.stderr)
         else:
@@ -594,11 +600,10 @@ def main(argv=None) -> int:
     if not _toolkit_ready():
         return 2
 
-    py = pick_python()
-    if mod in PLUGINS:                       # 插件：插件自己解析参数，全局参数不适用
+    if mod not in SCRIPTS:                       # 插件：插件自己解析参数，全局参数不适用
         if gl_front:
             print(f'[提示] {" ".join(gl_front)} 对插件 {mod} 无效，已忽略', file=sys.stderr)
-        return run(py, PLUGINS[mod], rest)
+        return _run_plugin(mod, rest)
     gl, rest2, errs = split_globals(rest)
     if errs:
         for e in errs:
@@ -608,7 +613,32 @@ def main(argv=None) -> int:
     if dropped:
         print(f'[提示] {" ".join(dropped)} 对 {SCRIPTS[mod]} 无效，已忽略', file=sys.stderr)
     # 全局选项必须放在子命令之前
-    return run(py, SCRIPTS[mod], g_ok + [mod] + rest2)
+    if not g_ok and rest2 in (['--help'], ['-h']):
+        return _builtin_help(mod)
+    return run(pick_python(), SCRIPTS[mod], g_ok + [mod] + rest2)
+
+
+def _run_plugin(name, args):
+    plugin = _plugins()[name]
+    if getattr(plugin, 'stdlib_only', False) and not os.environ.get('CTF_PYTHON', '').strip():
+        return run(sys.executable, plugin.path, args)
+    return run(pick_python(), plugin.path, args)
+
+
+def _builtin_help(target):
+    script = SCRIPTS[target]
+    forced = os.environ.get('CTF_PYTHON', '').strip()
+    use_current = not forced or os.path.normcase(os.path.abspath(forced)) == os.path.normcase(sys.executable)
+    if (use_current and os.path.isfile(os.path.join(TOOLKIT, 'ctf_cli.py'))
+            and os.path.isfile(os.path.join(TOOLKIT, script))):
+        from ctf_cli import PARSERS
+        if script in PARSERS:
+            try:
+                PARSERS[script](prog=script).parse_args([target, '--help'])
+            except SystemExit as exc:
+                return exc.code
+    # Older toolkits and explicitly selected alternative interpreters render their own help.
+    return run(pick_python(), script, [target, '--help'])
 
 
 def _cmd_help(rest) -> int:
@@ -620,14 +650,12 @@ def _cmd_help(rest) -> int:
     if target in ('selftest', 'selfcheck'):
         _print_usage()
         return 0
-    if target in PLUGINS:
-        if not _toolkit_ready():
-            return 2
-        return run(pick_python(), PLUGINS[target], ['--help'])
     if target in SCRIPTS:
+        return _builtin_help(target) if _toolkit_ready() else 2
+    if target in _plugins():
         if not _toolkit_ready():
             return 2
-        return run(pick_python(), SCRIPTS[target], [target, '--help'])
+        return _run_plugin(target, ['--help'])
     print(f'[错误] 未知模块 {target}；可用: '
           f'{", ".join(sorted(list(SCRIPTS) + list(PLUGINS)))}', file=sys.stderr)
     return 2
@@ -850,12 +878,13 @@ def _selfcheck() -> int:
         if '_REG' in globals():
             warn_buf = io.StringIO()
             with contextlib.redirect_stderr(warn_buf):
-                PLUGINS = {p.name: p.path for p in _REG.discover_plugins(tk)}   # noqa: F821
+                PLUGINS = {p.name: p for p in _REG.discover_plugins(tk)}   # noqa: F821
             check('plugin discovery tolerates broken plugin',
                   'broken.py' in warn_buf.getvalue() and 'okplug' in PLUGINS,
                   (warn_buf.getvalue(), list(PLUGINS)))
         else:
-            PLUGINS = {'okplug': os.path.join(tk, 'plugins', 'okplug.py')}
+            from types import SimpleNamespace
+            PLUGINS = {'okplug': SimpleNamespace(path=os.path.join(tk, 'plugins', 'okplug.py'))}
         TOOLKIT = tk
         os.environ['CTF_PYTHON'] = sys.executable
         os.environ['CTF_PY_CACHE'] = os.path.join(tk, 'pycache.json')
@@ -1011,7 +1040,7 @@ def _print_modules() -> None:
             print(f'  {group}（{len(names)}）: {" ".join(names)}')
     else:
         print('可用模块:', ', '.join(sorted(SCRIPTS)))
-    if PLUGINS:
+    if _plugins():
         print(f'  插件（{len(PLUGINS)}）: {" ".join(sorted(PLUGINS))}')
 
 

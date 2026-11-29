@@ -18,6 +18,9 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
 
+      - name: Lightweight CLI and file utilities
+        run: python -X utf8 -m unittest discover -s tests
+
       - name: Install dependencies (CPU torch)
         run: |
           python -m pip install --upgrade pip
@@ -81,6 +84,11 @@ jobs:
 
       - name: Skill zip in sync (skill/ + toolkit -> skill.zip)
         run: python -X utf8 build_skill_zip.py --check
+
+      - name: Documentation check from the extracted skill archive
+        run: |
+          python -m zipfile -e skill.zip "$RUNNER_TEMP/installed-skill"
+          python -X utf8 "$RUNNER_TEMP/installed-skill/ctf-toolkit/doc_lint.py"
 
       - name: GPU profile tool self-check (no GPU required)
         run: python -X utf8 gpu_profile.py --selfcheck

@@ -41,7 +41,7 @@ ctf_misc.py — 取证（图片/文件层）与 Pwn 辅助工具集（纯 CPU，
 
 from __future__ import annotations
 
-import argparse
+from ctf_cli import misc_parser as build_parser
 import contextlib
 import io
 import os
@@ -51,7 +51,7 @@ import sys
 import zlib
 
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageChops
 
 try:
     from capstone import Cs, CS_ARCH_X86, CS_MODE_64, CS_MODE_32
@@ -507,26 +507,52 @@ def stegscan(path):
 # =====================================================================
 # 图像差异
 # =====================================================================
-def imgdiff(pa, pb, out_path=None):
-    a = np.asarray(Image.open(pa).convert('RGB')).astype(np.int16)
-    b = np.asarray(Image.open(pb).convert('RGB')).astype(np.int16)
-    if a.shape != b.shape:
-        print(f'[imgdiff] 尺寸不同 {a.shape} vs {b.shape}，裁剪到较小者')
-        h = min(a.shape[0], b.shape[0]); w = min(a.shape[1], b.shape[1])
-        a, b = a[:h, :w], b[:h, :w]
-    d = np.abs(a - b)
-    diff = d.sum(2)
-    ys, xs = np.nonzero(diff > 0)
-    print(f'[imgdiff] 差异像素 {len(ys)} / {diff.size}  最大差 {int(diff.max()) if diff.size else 0}')
-    if len(ys):
-        print(f'  包围盒 x[{xs.min()}..{xs.max()}] y[{ys.min()}..{ys.max()}]')
-    # 通道级 LSB 差异（隐写常见）：按"像素"计数（任一通道 LSB 不同即算一个像素）
-    x = (a ^ b)
-    bitdiff = (x & 1).any(axis=2)
-    print(f'  LSB 层差异像素 {int(bitdiff.sum())}')
-    if out_path:
+def imgdiff(pa, pb, out_path=None, *, return_diff=True):
+    """比较两图的 RGB 交集。库调用默认返回逐像素差值，CLI 只需汇总。"""
+    changed = lsb_changed = max_diff = 0
+    with Image.open(pa) as a, Image.open(pb) as b:
+        width, height = min(a.width, b.width), min(a.height, b.height)
+        if a.size != b.size:
+            print(f'[imgdiff] 尺寸不同 {(a.height, a.width, 3)} vs {(b.height, b.width, 3)}，裁剪到较小者')
+        diff = np.empty((height, width), dtype=np.int64) if return_diff else None
+        vis = np.empty((height, width), dtype=np.uint8) if out_path else None
+        xmin, ymin, xmax, ymax = width, height, -1, -1
+        # 每条带约 256K 像素，限制差值、掩码和坐标归约的临时内存。
+        rows = max(1, (1 << 18) // width)
+        for top in range(0, height, rows):
+            bottom = min(top + rows, height)
+            box = (0, top, width, bottom)
+            left, right = a.crop(box), b.crop(box)
+            if left.mode != 'RGB':
+                left = left.convert('RGB')
+            if right.mode != 'RGB':
+                right = right.convert('RGB')
+            delta = np.asarray(ImageChops.difference(left, right))
+            red, green, blue = delta.transpose(2, 0, 1)
+            scores = np.add(red, green, dtype=np.uint16)
+            scores += blue
+            if diff is not None:
+                diff[top:bottom] = scores
+            if vis is not None:
+                vis[top:bottom] = np.minimum(scores * 8, 255)
+            local_max = int(scores.max())
+            if local_max == 0:
+                continue
+            max_diff = max(max_diff, local_max)
+            mask = scores != 0
+            changed += np.count_nonzero(mask)
+            occupied_x = np.flatnonzero(mask.any(axis=0))
+            occupied_y = np.flatnonzero(mask.any(axis=1))
+            xmin, xmax = min(xmin, occupied_x[0]), max(xmax, occupied_x[-1])
+            ymin, ymax = min(ymin, top + occupied_y[0]), max(ymax, top + occupied_y[-1])
+            # 两个通道值最低位不同，当且仅当其绝对差为奇数。
+            lsb_changed += np.count_nonzero((red | green | blue) & 1)
+    print(f'[imgdiff] 差异像素 {changed} / {width * height}  最大差 {max_diff}')
+    if changed:
+        print(f'  包围盒 x[{xmin}..{xmax}] y[{ymin}..{ymax}]')
+    print(f'  LSB 层差异像素 {lsb_changed}')
+    if vis is not None:
         _ensure_parent(out_path)
-        vis = np.clip(diff * 8, 0, 255).astype(np.uint8)
         Image.fromarray(vis).save(out_path)
         print(f'  差异图已保存 {out_path}')
     return diff
@@ -537,11 +563,12 @@ def bitplane(path, plane=0, channel=0, out_path=None):
         raise ValueError(f'--plane 必须在 0..7 之间（得到 {plane}）')
     if not 0 <= channel <= 2:
         raise ValueError(f'--channel 必须在 0..2 之间（RGB 转换后只有 3 个通道，得到 {channel}）')
-    img = Image.open(path).convert('RGB')
-    a = np.asarray(img)
-    p = ((a[:, :, channel] >> plane) & 1) * 255
-    im = Image.fromarray(p.astype(np.uint8))
-    nonzero = int((p > 0).sum())
+    with Image.open(path) as src:
+        rgb = src if src.mode in ('RGB', 'RGBA') else src.convert('RGB')
+        band = rgb.getchannel(channel)
+    mask = 1 << plane
+    im = band.point([255 if value & mask else 0 for value in range(256)])
+    nonzero = im.histogram()[255]
     if out_path:
         _ensure_parent(out_path)
         im.save(out_path)
@@ -1084,6 +1111,44 @@ def cmd_selftest(a):
         if not diff_ok:
             fails.append('[imgdiff LSB 像素计数]')
 
+        # 跨两个条带，用大于 255 的通道和检查溢出，也覆盖裁剪、透明度与可视化。
+        original = Image.new('RGBA', (2049, 130), (0, 0, 0, 0))
+        modified = Image.new('RGB', (2048, 131))
+        modified.putpixel((13, 127), (255, 255, 255))
+        modified.putpixel((10, 129), (2, 4, 6))
+        modified.putpixel((0, 130), (255, 0, 0))  # 交集外
+        original.save(pia)
+        modified.save(pib)
+        vis_path = os.path.join(tmp, 'diff.png')
+        report = io.StringIO()
+        with contextlib.redirect_stdout(report):
+            values = imgdiff(pia, pib, vis_path)
+        expected = np.zeros((130, 2048), dtype=np.int64)
+        expected[127, 13], expected[129, 10] = 765, 12
+        with Image.open(vis_path) as vis:
+            check('[imgdiff 差值与可视化]', values.dtype == expected.dtype
+                  and np.array_equal(values, expected)
+                  and np.array_equal(np.asarray(vis), np.minimum(expected * 8, 255)))
+        summary = io.StringIO()
+        with contextlib.redirect_stdout(summary):
+            rc = main(['imgdiff', '--a', pia, '--b', pib])
+        check('[imgdiff CLI 条带边界与裁剪]', rc == 0
+              and summary.getvalue() in report.getvalue()
+              and '差异像素 2 / 266240  最大差 765' in summary.getvalue()
+              and 'x[10..13] y[127..129]' in summary.getvalue()
+              and 'LSB 层差异像素 1' in summary.getvalue())
+
+        palette = Image.new('P', (2, 1))
+        palette.putpalette([0, 128, 0, 0, 0, 255] + [0] * 762)
+        palette.putpixel((1, 0), 1)
+        palette.save(pia)
+        plane_path = os.path.join(tmp, 'plane.png')
+        with contextlib.redirect_stdout(io.StringIO()):
+            extracted = bitplane(pia, 7, 1, plane_path)
+        with Image.open(plane_path) as saved:
+            check('[bitplane 调色板 RGB 通道]', saved.mode == extracted.mode == 'L'
+                  and saved.tobytes() == extracted.tobytes() == bytes((255, 0)))
+
         # --- 短 magic 校验：文本 'BM' 不再误报 BMP；真实 zlib/gzip/bzip2 流仍能识别 ---
         import bz2
         import gzip
@@ -1163,61 +1228,13 @@ def _cmd_cycfind(a):
     return None
 
 
-class _MiscArgumentParser(argparse.ArgumentParser):
-    """参数错误统一返回退出码 1（argparse 默认 2；CLI_REFERENCE §6 规定 ctf_misc 为 1）。"""
-
-    def error(self, message):
-        self.print_usage(sys.stderr)
-        print(f'[ctf_misc] 错误: {message}', file=sys.stderr)
-        raise SystemExit(1)
-
-
-def main():
-    ap = _MiscArgumentParser(
-        description='ctf_misc — 取证与 Pwn 辅助（纯 CPU；完整说明见 CLI_REFERENCE.md）')
-    sub = ap.add_subparsers(dest='cmd', required=True,
-                            metavar='{selftest,lsb,stegscan,imgdiff,bitplane,cyclic,cycfind,gadgets,elfinfo}')
-    sub.add_parser('selftest', help='自测（全 PASS 退出码 0）')
-
-    p = sub.add_parser('lsb', help='图像 LSB 位平面穷举提取（按 magic/flag/可打印率打分）')
-    p.add_argument('--img', required=True, help='图片路径')
-
-    p = sub.add_parser('stegscan', help='文件级隐写扫描：尾附加/内嵌 magic/chunk 异常/zlib/字符串')
-    p.add_argument('--file', required=True, help='待扫描文件路径')
-
-    p = sub.add_parser('imgdiff', help='两图差异包围盒 + LSB 差异 + 可视化')
-    p.add_argument('--a', required=True, help='图 A 路径')
-    p.add_argument('--b', required=True, help='图 B 路径')
-    p.add_argument('--out', default=None, help='差异可视化图输出路径（文件，父目录自动创建）')
-
-    p = sub.add_parser('bitplane', help='单 bit 平面导出为 PNG')
-    p.add_argument('--img', required=True, help='图片路径')
-    p.add_argument('--plane', type=int, default=0, help='位平面 0~7，默认 0')
-    p.add_argument('--channel', type=int, default=0, help='RGB 通道 0~2，默认 0')
-    p.add_argument('--out', default=None, help='PNG 输出路径（文件，不是目录）')
-
-    p = sub.add_parser('cyclic', help='生成 pwntools 兼容 de Bruijn 循环模式')
-    p.add_argument('--length', type=int, default=200, help='模式长度，默认 200（上限 26^4）')
-
-    p = sub.add_parser('cycfind', help='在数据中定位循环模式偏移')
-    p.add_argument('--data-hex', required=True, help='崩溃数据，裸 hex')
-    p.add_argument('--length', type=int, default=4096, help='模式长度，默认 4096')
-
-    p = sub.add_parser('gadgets', help='ROP gadget 搜索（ret/retf/ret imm16/syscall 结尾）')
-    p.add_argument('--file', required=True, help='二进制文件路径')
-    p.add_argument('--filter', default=None, help='只保留含该子串的 gadget，如 "pop rdi"')
-    p.add_argument('--max-insn', type=int, default=6, help='gadget 最大指令数，默认 6')
-    p.add_argument('--bits', type=int, default=64, choices=[32, 64], help='架构位数 32/64，默认 64')
-
-    p = sub.add_parser('elfinfo', help='ELF 概览：架构/保护/导入/PLT/GOT')
-    p.add_argument('--file', required=True, help='ELF 文件路径')
-
-    a = ap.parse_args()
+def main(argv=None):
+    a = build_parser().parse_args(argv)
     fns = {
         'selftest': cmd_selftest,
         'lsb': lambda x: lsb_scan(x.img),
         'stegscan': lambda x: stegscan(x.file),
-        'imgdiff': lambda x: imgdiff(x.a, x.b, x.out),
+        'imgdiff': lambda x: imgdiff(x.a, x.b, x.out, return_diff=False),
         'bitplane': lambda x: bitplane(x.img, x.plane, x.channel, x.out),
         'cyclic': lambda x: print(cyclic(x.length)),
         'cycfind': _cmd_cycfind,

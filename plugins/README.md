@@ -18,11 +18,9 @@ KERNEL = dict(name='morse', help='摩斯码解码（一句话说明）')
    - `name` 也不得占用统一入口的保留命令名：`selftest` / `selfcheck` / `test` / `all` / `help`；
    - 文件名不要以 `_` 开头（会被跳过）；
    - 建议自包含，不要 import 仓库根的大模块（否则插件无法单独分发）；
-   - **元数据是静态读取的**：读取 `KERNEL` 时不执行插件顶层代码（`ctf_registry` 用 AST 解析
-     模块级的字面量赋值），所以 `ctf.py help` / `--help` / `doc_lint` 都不会触发插件副作用。
-     为保持兼容，若 `KERNEL` 不是可静态解析的字面量（例如用变量拼接），会退回
-     `exec_module` 读取一次（会执行顶层代码，stderr 有 `[warn]` 提示）——**推荐始终用
-     字面量 `KERNEL = dict(...)`**。
+   - **元数据须为字面量**：使用模块级 `KERNEL = dict(...)` 或字典字面量。动态生成或缺少
+     `KERNEL` 的脚本会被跳过并告警。列出插件和运行 `doc_lint.py` 时只读取源代码。
+     显式运行插件（包括 `ctf.py help <插件名>`）会启动插件脚本。
    - 统一入口的全局参数（`--json/--quiet/--backend/--chunk/--checkpoint/...`）**不适用于插件**；
      写在插件名前的全局参数会被提示忽略，插件自己的参数请写在插件名之后。
 
@@ -42,5 +40,7 @@ python ctf_registry.py                          # 列出内置内核 + 已发现
 python skill/scripts/ctf.py selfcheck           # 统一入口自检（含插件发现/容错用例）
 ```
 
-插件不计入 `doc_lint` 的功能子命令统计（数量由 `ctf_registry.py` 派生），也不会让文档一致性
-检查失败；默认的静态读取路径同样不会在 `doc_lint` / `--help` 期间执行插件代码。
+第三方插件不计入 `doc_lint` 的功能子命令统计，也无需在内置文档中登记。若内置文档引用
+插件选项，检查器会从插件的 `add_argument` 调用读取参数名的字符串字面量。
+
+随包的 `filehash` 和 `bindiff` 提供流式摘要校验与文件比较，共用同目录的 `_fileio.py`。仅依赖标准库的插件可在 `KERNEL` 中声明 `stdlib_only=True`，统一入口会直接使用当前 Python。显式设置 `CTF_PYTHON` 时仍遵循解释器选择设置。

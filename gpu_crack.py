@@ -44,7 +44,7 @@ gpu_crack.py — 通用 GPU 批量爆破 / 校验框架（CTF toolkit 主框架�
 
 from __future__ import annotations
 
-import argparse
+from ctf_cli import gpu_parser
 import ctypes
 import os
 import sys
@@ -1505,87 +1505,12 @@ def cmd_lfsrscan(a):
 
 
 # ---------------------------------------------------------------- CLI
-# 全局参数（7 个）的唯一定义；主解析器和各子命令解析器都注册一遍，
-# 子命令后的副本用 SUPPRESS 默认值，这样"全局参数写在子命令前后都行"。
-class _ChunkAction(argparse.Action):
-    """记录 --chunk 是否被显式给出（默认值 = 自动档，显式给出则完全尊重用户值）。"""
-
-    def __call__(self, parser, namespace, values, option_string=None):
-        setattr(namespace, self.dest, values)
-        setattr(namespace, '_chunk_explicit', True)
-
-
-_GLOBAL_SPECS = (
-    (('--backend',), dict(default='auto', choices=['auto', 'torch', 'numpy'],
-                          help='计算后端：auto=torch-cuda→torch-cpu→numpy（默认 auto；子命令前后均可）')),
-    (('--chunk',), dict(type=int, default=1 << 16, action=_ChunkAction,
-                        help='每批候选数（默认 65536=自动档：mtscan 按后端/内核自动选 256K~64M；'
-                             '显式给出时完全尊重该值；显存不足时自动减半；子命令前后均可）')),
-    (('--json',), dict(action='store_true', default=False,
-                       help='结果行改为单行 JSON（机器可读；子命令前后均可）')),
-    (('--quiet',), dict(action='store_true', default=False,
-                        help='抑制横幅与进度，只保留结果行（子命令前后均可）')),
-    (('--no-progress',), dict(action='store_true', default=False,
-                              help='不打印进度/ETA，结果仍输出（子命令前后均可）')),
-    (('--checkpoint',), dict(default='', metavar='FILE',
-                             help='断点文件：每块落盘一次，中断后从上次位置续跑（子命令前后均可）')),
-    (('--reset-checkpoint',), dict(action='store_true', default=False,
-                                   help='忽略已有断点，从头开始（子命令前后均可）')),
-)
-
-
-def _add_global_args(parser, *, after_sub=False):
-    """注册全局参数；after_sub=True 时默认置 SUPPRESS，避免覆盖子命令前已解析出的值。"""
-    for flags, kw in _GLOBAL_SPECS:
-        kw = dict(kw)
-        if after_sub:
-            kw['default'] = argparse.SUPPRESS
-        parser.add_argument(*flags, **kw)
+def build_parser():
+    return gpu_parser(epilog=__doc__)
 
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(
-        description="gpu_crack — GPU 批量爆破/校验框架（完整说明见 CLI_REFERENCE.md）",
-        formatter_class=argparse.RawDescriptionHelpFormatter, epilog=__doc__)
-    _add_global_args(ap)
-    sub = ap.add_subparsers(dest="cmd", required=True,
-                            metavar="{bench,mtscan,sboxscan,ksscore,lfsrscan}")
-
-    p = sub.add_parser("bench", help="基准测试：当前机器/后端的吞吐（正式搜索前先跑）")
-    _add_global_args(p, after_sub=True)
-    p.add_argument("--markdown", action="store_true",
-                   help="输出 Markdown 表格（可直接写入 docs/bench.md；stdout 只留表格）")
-    p.add_argument("--profile", action="store_true",
-                   help="额外逐内核输出 GPU 时间 / launch 次数 / 占 wall 比例（诊断 GPU 利用率；"
-                        "stdout 追加 [profile] 行，--json 时追加 event=profile 对象）")
-
-    p = sub.add_parser("mtscan", help="暴力 mt19937 种子 -> 24B 密钥，与目标比对")
-    _add_global_args(p, after_sub=True)
-    p.add_argument("--key-hex", required=True, help="目标密钥/密钥流前缀，裸 hex，1~24 字节")
-    p.add_argument("--seed-start", type=int, default=0, help="起始种子（含），默认 0")
-    p.add_argument("--seed-count", type=int, default=1 << 24, help="扫描种子个数，默认 16777216")
-    p.add_argument("--twist", type=int, default=0, choices=[0, 1],
-                   help="0=init_genrand 后直接读状态（魔改版常见，默认）；1=标准 std::mt19937")
-
-    p = sub.add_parser("sboxscan", help="枚举 AES-128/192/256 S-box 破坏 (a,b)，匹配明文/密文对")
-    _add_global_args(p, after_sub=True)
-    p.add_argument("--plain-hex", required=True, help="明文块序列，裸 hex，16 字节整数倍且非空")
-    p.add_argument("--cipher-hex", required=True, help="目标密文，裸 hex，与明文等长")
-    p.add_argument("--key-hex", required=True, help="AES 密钥，裸 hex，16/24/32 字节")
-
-    p = sub.add_parser("ksscore", help="候选密钥流 vs 目标比特一致度打分（统计淘汰）")
-    _add_global_args(p, after_sub=True)
-    p.add_argument("--target-hex", required=True, help="目标密钥流，裸 hex，>=1 字节")
-    p.add_argument("--candidates", type=int, default=1 << 20, help="随机候选个数，默认 1048576")
-
-    p = sub.add_parser("lfsrscan", help="多条 LFSR 并行仿真，匹配目标比特流")
-    _add_global_args(p, after_sub=True)
-    p.add_argument("--taps", required=True, help='抽头，如 "25:10,11,24;28:12,22,25"（tap 从 1 开始）')
-    p.add_argument("--bits", required=True, help="目标输出比特流，仅含 0/1 的字符串")
-    p.add_argument("--trials", type=int, default=1 << 16, help="每组随机初始状态数，默认 65536")
-    p.add_argument("--rng-seed", type=int, default=1, help="随机种子，默认 1（双后端结果一致）")
-
-    a = ap.parse_args(argv)
+    a = build_parser().parse_args(argv)
     C.apply_output_args(a)
     if a.chunk < 1:
         return C.fail("--chunk 必须 >= 1")

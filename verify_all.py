@@ -34,6 +34,8 @@ import time
 ROOT = os.path.dirname(os.path.abspath(__file__))
 PY = sys.executable
 TOOLKIT_PY = os.path.join(ROOT, 'skill', 'scripts', 'ctf.py')
+if not os.path.isfile(TOOLKIT_PY):
+    TOOLKIT_PY = os.path.join(ROOT, 'scripts', 'ctf.py')
 MAKE_EXAMPLES = os.path.join(ROOT, 'examples', 'make_examples.py')
 FUZZ = os.path.join(ROOT, 'fuzz_kernels.py')
 ENV = dict(os.environ, PYTHONIOENCODING='utf-8', PYTHONUTF8='1')

@@ -73,9 +73,21 @@ python ctf_registry.py                                     # 查看已发现插�
 ```
 
 约束：插件名不得与内置内核重名，也不得占用调度器保留命令名（`selftest`/`selfcheck`/`help` 等）；
-文件名不得以 `_` 开头。插件元数据优先**静态读取**（解析模块级 `KERNEL` 字面量，不执行插件代码），
-仅当静态读取失败时才回退为执行一次模块顶层代码，因此重活仍应放在 `__main__` 守卫内。
-插件不计入内置功能子命令数，也不影响 `doc_lint` 结果。
+文件名不得以 `_` 开头。插件发现和文档检查均静态读取模块级 `KERNEL` 字面量，缺少字面量的
+插件会被跳过并告警。显式运行插件或查询某个插件的帮助时才启动插件脚本。
+第三方插件无需登记在内置文档中，也不计入内置功能子命令数。
+
+两个随包文件工具均按 1 MiB 分块读取普通文件。把插件选项放在插件名之后。
+
+```powershell
+python skill/scripts/ctf.py filehash release.zip --algo sha256 --json
+python skill/scripts/ctf.py filehash release.zip --expect $expectedDigest
+python skill/scripts/ctf.py bindiff original.bin copy.bin --json
+```
+
+- `filehash` 默认 SHA-256，也可选 `sha512` 或 `sha3_256`。`--expect` 接受完整十六进制摘要，忽略大小写。JSON 包含 `algorithm`、`digest`、`bytes` 和 `match`，未提供预期摘要时 `match` 为 `null`。
+- `bindiff` 在发现首个差异后停止，偏移从 0 计数。一个文件是另一个的前缀时，偏移等于较短文件的长度。JSON 包含 `equal` 和 `first_difference`，相同文件的偏移为 `null`。
+- 两者的退出码均为 0 成功或相同，1 摘要或文件内容不匹配，2 参数或文件读取错误。
 
 ### 0.4 子命令总表（30 个功能子命令 + 3 个模块自测）
 | # | 模块 | 子命令 | 一句话用途 |

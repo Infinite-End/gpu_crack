@@ -51,11 +51,13 @@ import hashlib
 import os
 import sys
 import time
+import zlib
 
 import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import gpu_crack as G                      # noqa: E402
+from ctf_cli import tools_parser as build_parser
 import ctf_common as C                     # noqa: E402
 
 
@@ -1551,7 +1553,7 @@ def cmd_rs63(a):
 def cmd_crc32(a):
     data = _parse_hex(a.data_hex, '--data-hex')
     if a.target_hex is None:
-        c = int(crc32_batch(np.frombuffer(data, dtype=np.uint8).reshape(1, -1))[0])
+        c = zlib.crc32(data)
         if C.json_mode():
             _json_result('crc32', crc=f'{c:08x}')
         else:
@@ -1617,74 +1619,8 @@ def cmd_xorbrute(a):
             print(f'  score={sc:5d} key={kh:<12} → {pt[:60]!r}')
 
 
-def main():
-    ap = argparse.ArgumentParser(
-        description='ctf_tools — CTF 密码学内核（完整说明见 CLI_REFERENCE.md）')
-    ap.add_argument('--backend', default='auto', choices=['auto', 'torch', 'numpy'],
-                    help='计算后端：auto=torch-cuda→torch-cpu→numpy（默认 auto）')
-    ap.add_argument('--chunk', type=int, default=None,
-                    help='每批候选数 / 断点粒度（默认：chacha --brute 在 GPU 上 262144、'
-                         '其它 16384；xorbrute 默认 16384）')
-    C.add_output_args(ap)
-    C.add_sched_args(ap)
-    sub = ap.add_subparsers(dest='cmd', required=True,
-                            metavar='{selftest,chacha,poly1305,rs63,crc32,xorbrute,aesctr}')
-    sub.add_parser('selftest', help='已知向量自测（18 项；全 PASS 退出码 0）')
-
-    p = sub.add_parser('chacha', help='ChaCha20 密钥流生成 / 候选密钥扫描')
-    p.add_argument('--target-hex', required=True, help='目标密钥流，hex（>=1 字节）')
-    p.add_argument('--nonce-hex', default='000000000000004a00000000',
-                   help='12 字节 = RFC7539 变体；8 字节 = 原版（64bit 计数器）；默认 12B')
-    p.add_argument('--counter', type=int, default=0, help='起始计数器，默认 0')
-    p.add_argument('--keys-file', default=None,
-                   help='候选密钥文件：每行一个 32B hex（容忍 0x/#注释/空行）')
-    p.add_argument('--brute', action='store_true', help='随机密钥搜索演示（配合 --tries/--chunk）')
-    p.add_argument('--key-len', type=int, default=32, help='ChaCha20 密钥固定 32 字节（保留参数）')
-    p.add_argument('--tries', type=int, default=1 << 20, help='--brute 最多尝试密钥数，默认 1048576')
-
-    p = sub.add_parser('rs63', help='GF(256) RS(63,31) syndrome 校验 / 单字节纠错')
-    p.add_argument('--code-hex', required=True, help='码字 hex，长度 1~255')
-    p.add_argument('--nsym', type=int, default=32, help='校验符号数，默认 32')
-    p.add_argument('--fcr', type=int, default=None,
-                   help='固定 first consecutive root；不填 = 自动试 {0,1}')
-    p.add_argument('--order', default='auto', choices=['auto', 'msb', 'lsb'],
-                   help='系数顺序；auto = 自动试两种（默认）')
-    p.add_argument('--locate', action='store_true', help='非法码字时尝试单字节纠错定位')
-
-    p = sub.add_parser('crc32', help='CRC32 计算 / 尾部 1~2 字节爆破匹配')
-    p.add_argument('--data-hex', required=True, help='原始数据 hex（任意长度）')
-    p.add_argument('--target-hex', default=None, help='目标 CRC 值（1~4 字节，按大端解释）')
-
-    p = sub.add_parser('xorbrute', help='重复 XOR 爆破（1~3 字节密钥）')
-    p.add_argument('--data-hex', required=True, help='密文 hex，>=1 字节')
-    p.add_argument('--max-len', type=int, default=3, help='密钥长度上限 1~3（默认 3；4 字节拒绝）')
-    p.add_argument('--top', type=int, default=10, help='输出候选数，默认 10')
-
-    p = sub.add_parser('poly1305', help='Poly1305 / ChaCha20-Poly1305 tag 计算与校验')
-    p.add_argument('--key-hex', required=True,
-                   help='32 字节 Poly1305 子密钥（otk||r）；给 --nonce-hex 时改为 ChaCha20 主密钥')
-    p.add_argument('--msg-hex', required=True, help='消息 hex；aead 模式下按密文处理')
-    p.add_argument('--aad-hex', default='', help='AEAD 附加数据 hex（默认空）')
-    p.add_argument('--nonce-hex', default=None,
-                   help='可选：12 字节 ChaCha20 nonce，自动由主密钥派生 otk（仅 aead 模式）')
-    p.add_argument('--mode', default='plain', choices=['plain', 'aead'],
-                   help='plain=原始 Poly1305（默认）；aead=ChaCha20-Poly1305 tag')
-    p.add_argument('--expect-hex', default=None, help='期望 tag（16B hex）；不匹配退出码 1')
-
-    p = sub.add_parser('aesctr', help='AES-128/192/256-CTR 密钥流 / 加解密')
-    p.add_argument('--key-hex', required=True, help='16/24/32 字节 AES 密钥（128/192/256）')
-    p.add_argument('--nonce-hex', required=True,
-                   help='8 字节（nonce||counter64）、12 字节（GCM 风格 nonce||counter32）或 16 字节整块计数器')
-    p.add_argument('--nonce-mode', default='le', choices=['le', 'be'],
-                   help='计数器字节序：le=小端（默认）/ be=大端')
-    p.add_argument('--mode', default='dec', choices=['ks', 'enc', 'dec'],
-                   help='ks=输出密钥流；enc/dec=对 --data-hex 异或（默认 dec）')
-    p.add_argument('--data-hex', default='', help='enc/dec 模式的输入数据 hex')
-    p.add_argument('--length', type=int, default=64, help='ks 模式密钥流字节数，默认 64')
-    p.add_argument('--counter', type=int, default=0, help='起始计数器，默认 0')
-    p.add_argument('--out-text', action='store_true', help='额外打印 text = repr(out)')
-
-    a = ap.parse_args()
+def main(argv=None):
+    a = build_parser().parse_args(argv)
     C.apply_output_args(a)
     name, dev = G.init_backend(a.backend)
     C.info(f'[backend] {name} device={dev}\n')

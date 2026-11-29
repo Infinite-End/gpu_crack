@@ -167,6 +167,8 @@ python ctf.py help [module] # 总帮助 / 单个模块帮助（等价于 help <m
 - 退出码与模块一致（见 [CLI_REFERENCE.md §6](CLI_REFERENCE.md#6-退出码矩阵)）；`selftest` 为四个模块退出码按位 OR 聚合。
 - 解释器探测结果有缓存（见 §3.2），连续调用不再重复 `import torch` 探测。
 
+随包还提供 `filehash` 文件摘要校验与 `bindiff` 二进制文件比较。两者均分块读取普通文件，支持 JSON 输出。用法见 [CLI_REFERENCE.md §0.3](CLI_REFERENCE.md#03-插件内核plugins)。
+
 ## 6. CLI 通用契约（摘要）
 
 > 完整规定（含每个子命令的参数表/输出形态/退出码）见 **[CLI_REFERENCE.md](CLI_REFERENCE.md)**。
@@ -401,7 +403,7 @@ python -X utf8 verify_all.py --quick --only doc,fuzz   # 快速/局部
 - **基础设施**：
   - 解释器探测跨进程缓存（热调用 2.9~3.4 s → **0.32~0.36 s**，`ctf.py help` 2.7 s → **0.10 s**）；
     `CTF_NO_PY_CACHE=1` / `CTF_PY_CACHE=<file>` / `CTF_DEBUG_TIMING=1`；`CTF_PYTHON` 指向非 Python 会告警回退。
-  - 插件元数据改 **AST 静态读取**（`ctf.py help`/doc_lint 不再执行插件顶层代码），exec 仅兜底；插件保留命令名拒绝。
+  - 插件元数据开始采用 AST 静态读取，当时保留了动态读取回退。插件不得占用统一入口的保留命令名。
   - 断点文件升级 v2：`meta` 任务指纹（同文件换目标不再 0 扫描/误报旧命中）；写入失败去重告警、原子写。
   - `--` 结束全局解析、`help <module>`、`selftest` 尾随全局参数；`--chunk` 对不支持的模块改为「提示忽略」。
   - 版本单一真源 `ctf_registry.VERSION`；`doc_lint` 35 → **50** 项（版本/tag/能力矩阵/部署回退表/新入口引用）。
@@ -428,7 +430,7 @@ python -X utf8 verify_all.py --quick --only doc,fuzz   # 快速/局部
   原先这张表被抄在 `skill/scripts/ctf.py`、`doc_lint.py`、README、CLI_REFERENCE 四处，加内核要改四遍。
 - 新增 `plugins/` 插件目录：放一个 `*.py`（含模块级 `KERNEL = dict(name=..., help=...)` + 可执行入口）
   即可被统一入口识别，**无需改仓库任何文件**；重名以内置优先并告警，插件加载失败不影响主程序。
-- 自带示例插件 `plugins/morse_decode.py`（`morse` 子命令，摩斯解码）。
+- 自带示例插件 `plugins/morse_decode.py`（`morse` 子命令，摩斯解码）。当前版本仅发现采用模块级 `KERNEL` 字面量的插件。
 - `ctf.py` 改为从注册表取模块表，**脱离仓库部署时自动回退**到内置表（部署副本仍零配置可跑）；
   `help` 输出改为按 4 组分类 + 插件单列。
 - `doc_lint.py` 的子命令清单改为从注册表反查，消除"文档与 CLI 名单漂移"的结构性风险。

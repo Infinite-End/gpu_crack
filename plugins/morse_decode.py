@@ -3,7 +3,7 @@
 """plugins/morse_decode.py — 示例插件内核：摩斯码解码。
 
 插件协议（见 plugins/README.md）：
-  1. 模块级必须提供 `KERNEL = dict(name=..., help=...)`；
+  1. 模块级必须提供 `KERNEL = dict(stdlib_only=True, name=..., help=...)`；
   2. 必须能被 `python plugins/morse_decode.py <args>` 直接调用，结果写 stdout，成功返回 0；
   3. 不要 import 仓库根模块（插件应自包含），也不要和内置内核重名。
 """
@@ -14,6 +14,7 @@ import sys
 
 KERNEL = dict(
     name='morse',
+    stdlib_only=True,
     help='摩斯码解码（支持 / 分词、多种分隔符）',
 )
 

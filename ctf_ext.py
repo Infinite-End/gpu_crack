@@ -58,6 +58,7 @@ import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import gpu_crack as G    # noqa: E402
+from ctf_cli import ext_parser as build_parser, CURVES
 import ctf_common as C   # noqa: E402
 
 M32 = 0xFFFFFFFF
@@ -1618,20 +1619,6 @@ def zip_brute(path, candidates, jobs=1, max_bytes=1 << 20, chunk=256):
 # =====================================================================
 # 11. ECC 小私钥搜索（Jacobian 混合加法，无逆元）
 # =====================================================================
-CURVES = {
-    'secp256k1': dict(
-        p=0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEFFFFFC2F,
-        a=0, b=7,
-        gx=0x79BE667EF9DCBBAC55A06295CE870B07029BFCDB2DCE28D959F2815B16F81798,
-        gy=0x483ADA7726A3C4655DA4FBFC0E1108A8FD17B448A68554199C47D08FFB10D4B8),
-    'p256': dict(
-        p=0xFFFFFFFF00000001000000000000000000000000FFFFFFFFFFFFFFFFFFFFFFFF,
-        a=0xFFFFFFFF00000001000000000000000000000000FFFFFFFFFFFFFFFFFFFFFFFC, b=0x5AC635D8AA3A93E7B3EBBD55769886BC651D06B0CC53B0F63BCE3C3E27D2604B,
-        gx=0x6B17D1F2E12C4247F8BCE6E563A440F277037D812DEB33A0F4A13945D898C296,
-        gy=0x4FE342E2FE1A7F9B8EE7EB4A7C0F9E162BCE33576B315ECECBB6406837BF51F5),
-}
-
-
 def _jac_double(X, Y, Z, p, a):
     if Y == 0 or Z == 0:
         return 0, 1, 0
@@ -2070,86 +2057,8 @@ def cmd_encode(a):
                 'result_hex': None, 'text': result})
 
 
-def main():
-    ap = argparse.ArgumentParser(
-        description='ctf_ext — CTF 算法族内核（完整说明见 CLI_REFERENCE.md）')
-    ap.add_argument('--backend', default='auto', choices=['auto', 'torch', 'numpy'],
-                    help='计算后端：auto=torch-cuda→torch-cpu→numpy（默认 auto）')
-    C.add_output_args(ap)
-    C.add_sched_args(ap)
-    sub = ap.add_subparsers(dest='cmd', required=True,
-                            metavar='{selftest,tea,speck,rc4,lcg,md5,rsa,encode}')
-    sub.add_parser('selftest', help='已知向量自测（失败时退出码=失败项数）')
-
-    p = sub.add_parser('tea', help='TEA / XTEA / XXTEA 加解密')
-    p.add_argument('--mode', default='xtea', choices=['tea', 'xtea', 'xxtea'], help='算法，默认 xtea')
-    p.add_argument('--op', default='decrypt', choices=['encrypt', 'decrypt'], help='加/解密，默认 decrypt')
-    p.add_argument('--key-hex', required=True, help='16 字节密钥 hex')
-    p.add_argument('--data-hex', required=True,
-                   help='数据裸 hex；tea/xtea 须 8B 倍数，xxtea 解密须 4B 倍数且>=8B')
-
-    p = sub.add_parser('speck', help='Speck32/64、Speck64/128、Speck128/* 单块加解密')
-    p.add_argument('--key-hex', required=True, help='小端打包的密钥（k0 在最低位），可为整数形式')
-    p.add_argument('--data-hex', required=True, help='2*word_bits 位的大端整数（可为整数形式）')
-    p.add_argument('--op', default='encrypt', choices=['encrypt', 'decrypt'], help='加/解密，默认 encrypt')
-    p.add_argument('--word-bits', type=int, default=32, choices=[16, 32, 64],
-                   help='字宽 16/32/64，默认 32（64 对应 Speck128 系列）')
-    p.add_argument('--key-words', type=int, default=4, help='密钥字数 2/3/4，默认 4')
-    p.add_argument('--rounds', type=int, default=None, help='轮数覆盖（自定义组合必填）')
-
-    p = sub.add_parser('rc4', help='RC4 加解密')
-    p.add_argument('--key-hex', required=True, help='密钥 hex，1~256 字节')
-    p.add_argument('--data-hex', required=True, help='数据裸 hex')
-
-    p = sub.add_parser('lcg', help='LCG 参数恢复 / 状态预测')
-    p.add_argument('--mod', default='2**32', help='模数：十进制/0x/裸 hex/2**k，默认 2**32')
-    p.add_argument('--outs', required=True, help='>=3 个连续输出，逗号分隔（每项可为 0x/裸 hex）')
-    p.add_argument('--predict', type=int, default=3, help='预测个数，默认 3')
-
-    p = sub.add_parser('md5', help='MD5 批量哈希 / 口令爆破')
-    p.add_argument('--target', required=True, help='32 字符 MD5 hex')
-    p.add_argument('--charset', default=string.ascii_lowercase + string.digits,
-                   help='爆破字符集，默认 a-z0-9')
-    p.add_argument('--max-len', type=int, default=4, help='口令最大长度（含空串），默认 4')
-
-    p = sub.add_parser('rsa', help='RSA 多攻击自动尝试')
-    p.add_argument('--n', required=True, help='模数：十进制/0x/裸 hex（>=3）')
-    p.add_argument('--e', type=int, default=65537, help='公开指数，默认 65537（>=3 的奇数）')
-    p.add_argument('--c', required=True, help='密文：十进制/0x/裸 hex')
-
-    p = sub.add_parser('encode', help='多层编码 BFS 自动解码')
-    enc = p.add_mutually_exclusive_group(required=True)
-    enc.add_argument('--data-hex', help='数据以裸 hex 给出')
-    enc.add_argument('--data', help='数据以原始文本给出（UTF-8）')
-
-    p = sub.add_parser('mdext', help='MD5 / SHA-1 哈希长度扩展')
-    p.add_argument('--algo', default='md5', choices=['md5', 'sha1'], help='哈希算法，默认 md5')
-    p.add_argument('--orig-len', type=int, required=True, help='原消息字节数（关键：必须准确）')
-    p.add_argument('--digest-hex', required=True, help='原摘要（16 或 20 字节 hex）')
-    p.add_argument('--append-hex', default='', help='要追加的数据 hex（如 2661646d696e3d31）')
-
-    p = sub.add_parser('bm', help='Berlekamp-Massey：由输出比特反推 LFSR 多项式')
-    p.add_argument('--bits', required=True, help='输出比特流，仅含 0/1')
-
-    p = sub.add_parser('zipbrute', help='ZIP 口令爆破（字典或字符集掩码）')
-    p.add_argument('--zip', required=True, help='zip 文件路径')
-    p.add_argument('--wordlist', help='字典文件：每行一个候选口令（# 开头为注释）')
-    p.add_argument('--charset', help='字符集掩码爆破（如 abc0123）')
-    p.add_argument('--min-len', type=int, default=1, help='掩码最小长度，默认 1')
-    p.add_argument('--max-len', type=int, default=4, help='掩码最大长度，默认 4')
-    p.add_argument('--jobs', type=int, default=1, help='并行进程数，默认 1（Windows 上 spawn 开销大）')
-    p.add_argument('--max-bytes', type=int, default=1 << 20, help='每个候选最多读取的明文字节，默认 1 MiB')
-
-    p = sub.add_parser('eccscan', help='ECC 小私钥搜索：区间内找 k 使 k·G 等于给定公钥')
-    p.add_argument('--curve', default='secp256k1', choices=sorted(CURVES), help='曲线，默认 secp256k1')
-    p.add_argument('--pub-hex', help='未压缩公钥 04||x||y（65 字节 hex）')
-    p.add_argument('--px', help='公钥 x（十进制/0x/裸 hex）')
-    p.add_argument('--py', help='公钥 y（十进制/0x/裸 hex）')
-    p.add_argument('--start', type=int, default=0, help='起始私钥（含），默认 0')
-    p.add_argument('--count', type=int, default=1 << 20, help='搜索个数，默认 1048576')
-    p.add_argument('--jobs', type=int, default=1, help='并行进程数，默认 1')
-
-    a = ap.parse_args()
+def main(argv=None):
+    a = build_parser().parse_args(argv)
     C.apply_output_args(a)
     G.init_backend(a.backend)
     handler = {'selftest': cmd_selftest, 'tea': cmd_tea, 'speck': cmd_speck, 'rc4': cmd_rc4,

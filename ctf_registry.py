@@ -16,9 +16,8 @@ doc_lint.py、README、CLI_REFERENCE），加一个内核要同时改 4 处，�
        def main(argv): ...                                   # 可选：插件自处理参数
    插件脚本由统一入口以子进程方式调用，与内置内核行为一致。
 
-插件元数据优先做**静态读取**（AST 解析模块级 `KERNEL = dict(...)` / 字面量 dict），
-不执行插件顶层代码；仅当静态读取失败时才退回 `exec_module` 兜底（并告警），这样
-`ctf.py help` / `--help` / `doc_lint` 不会因为插件顶层代码而产生副作用或变慢。
+插件元数据仅通过 AST 读取模块级 `KERNEL` 字面量。动态或缺失的元数据会被跳过，
+发现插件不执行任何插件代码。
 
 约定：插件名不得与内置内核重名，也不得占用调度器的保留命令名（selftest/help/...）；
 重名时忽略并告警。
@@ -26,7 +25,6 @@ doc_lint.py、README、CLI_REFERENCE），加一个内核要同时改 4 处，�
 from __future__ import annotations
 
 import ast
-import importlib.util
 import os
 import sys
 import tokenize
@@ -153,9 +151,10 @@ def groups() -> Dict[str, List[str]]:
 # ---------------------------------------------------------------- 插件
 
 class Plugin:
-    __slots__ = ('name', 'path', 'help')
+    __slots__ = ('name', 'path', 'help', 'stdlib_only')
 
-    def __init__(self, name: str, path: str, help: str):
+    def __init__(self, name: str, path: str, help: str, stdlib_only: bool = False):
+        self.stdlib_only = stdlib_only
         self.name, self.path, self.help = name, path, help
 
     def __repr__(self) -> str:
@@ -204,7 +203,7 @@ def _read_meta_static(path: str) -> object:
     """不执行插件代码，静态解析模块级 `KERNEL = ...`；返回 dict 或 _MISSING。
 
     只接受顶层赋值；同一文件里出现多个 KERNEL 赋值时要求它们全部可静态求值，否则
-    返回 _MISSING 交给 exec 兜底（避免读到被后续语句覆盖的旧值）。
+    返回 _MISSING（避免读到被后续语句覆盖的旧值）。
     """
     with tokenize.open(path) as fh:          # 尊重 PEP 263 编码声明
         src = fh.read()
@@ -235,11 +234,12 @@ def _plugin_from_meta(meta: object, path: str) -> Optional[Plugin]:
     name = meta.get('name')
     if not isinstance(name, str) or not name.strip():
         return None
-    return Plugin(name.strip(), path, str(meta.get('help', '（插件未提供说明）')))
+    return Plugin(name.strip(), path, str(meta.get('help', '（插件未提供说明）')),
+                  stdlib_only=meta.get('stdlib_only') is True)
 
 
 def _load_meta(path: str) -> Optional[Plugin]:
-    """读取插件元数据：优先静态 AST 解析，失败才退回 exec_module 兜底。"""
+    """静态读取插件元数据，无有效字面量则跳过。"""
     try:
         st = os.stat(path)
         key = (os.path.abspath(path), st.st_mtime_ns, st.st_size)
@@ -264,33 +264,12 @@ def _load_meta(path: str) -> Optional[Plugin]:
     if plug is not None:
         _META_CACHE[key] = (plug, 'static')
         return plug
-    if meta is not _MISSING:
-        # 静态读到了 KERNEL，但不是合法的 dict/name —— 不必执行插件代码，直接忽略
+    if meta is _MISSING:
+        _warn(f'插件 {base} 缺少可静态读取的 KERNEL 字面量，已忽略')
+    else:
         _warn(f'插件 {base} 的 KERNEL 必须是含非空字符串 name 的 dict，已忽略')
-        _META_CACHE[key] = (None, 'badkernel')
-        return None
-
-    # ---- exec 兜底（只有静态读不出 KERNEL 时才执行插件顶层代码）----
-    _warn(f'插件 {base} 的 KERNEL 不是可静态解析的字面量，退回 exec 读取（会执行顶层代码）')
-    spec = importlib.util.spec_from_file_location(
-        'ctf_plugin_' + os.path.splitext(base)[0] + '_' + str(st.st_mtime_ns), path)
-    if spec is None or spec.loader is None:
-        _META_CACHE[key] = (None, 'nospec')
-        return None
-    mod = importlib.util.module_from_spec(spec)
-    try:
-        spec.loader.exec_module(mod)
-    except Exception as exc:                       # 插件坏了不能拖垮主程序
-        _warn(f'插件加载失败 {base}: {exc}')
-        _META_CACHE[key] = (None, 'exec')
-        return None
-    plug = _plugin_from_meta(getattr(mod, 'KERNEL', None), path)
-    if plug is None:
-        _warn(f'插件 {base} 的 KERNEL 必须是含非空字符串 name 的 dict，已忽略')
-        _META_CACHE[key] = (None, 'badkernel')
-        return None
-    _META_CACHE[key] = (plug, 'exec')
-    return plug
+    _META_CACHE[key] = (None, 'badkernel')
+    return None
 
 
 def discover_plugins(root: str) -> List[Plugin]:
@@ -396,7 +375,11 @@ def _selfcheck() -> int:
         w('_underscore.py', 'KERNEL = dict(name="hidden", help="应跳过")\n')
         w('dup_builtin.py', 'KERNEL = dict(name="mtscan", help="重名")\n')
         w('reserved.py', 'KERNEL = dict(name="selftest", help="保留名")\n')
-        w('dynamic.py', 'KERNEL = dict(name="dynamic" + "_plug", help="需 exec 兜底")\n')
+        w('dynamic.py', f'open({marker!r}, "a", encoding="utf-8").write("dynamic")\n'
+                        'KERNEL = dict(name="dynamic" + "_plug")\n')
+        w('no_metadata.py', f'open({marker!r}, "a", encoding="utf-8").write("missing")\n')
+        w('annotated.py', 'KERNEL: dict = {"name": "annotated", "help": "字面量"}\n')
+        w('reassigned.py', 'KERNEL = {"name": "stale"}\nKERNEL = dict(name="not" + "literal")\n')
         plugs = discover_plugins(tmp)
         got = sorted(p.name for p in plugs)
         check('temp plugins: static read no side effect', not os.path.exists(marker),
@@ -406,7 +389,7 @@ def _selfcheck() -> int:
         check('temp plugins: duplicate builtin skipped', 'mtscan' not in got, got)
         check('temp plugins: reserved name skipped', 'selftest' not in got, got)
         check('temp plugins: valid found', 'sideeffect' in got, got)
-        check('temp plugins: dynamic exec fallback', 'dynamic_plug' in got, got)
+        check('temp plugins: static declarations only', got == ['annotated', 'sideeffect'], got)
 
         # 空目录 / 不存在的目录
         empty = os.path.join(tmp, 'empty_root')
@@ -421,30 +404,9 @@ def _selfcheck() -> int:
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
-    # 6. 静态读取与 exec 读取对真实插件结果一致（接口不变）
-    for p in real:
-        try:
-            exec_plug = _exec_meta_for_compare(p.path)
-        except Exception:
-            exec_plug = None
-        same = exec_plug is not None and exec_plug.name == p.name and exec_plug.help == p.help
-        check(f'plugin meta static==exec: {p.name}', same, (p.name, getattr(exec_plug, 'name', None)))
-
     print()
     print('REGISTRY:', 'ALL PASS' if not fails else f'{len(fails)} FAIL')
     return 0 if not fails else 1
-
-
-def _exec_meta_for_compare(path: str) -> Optional[Plugin]:
-    """自检用：强制走 exec 路径读一次元数据，与静态结果对比。"""
-    spec = importlib.util.spec_from_file_location(
-        'ctf_plugin_cmp_' + os.path.splitext(os.path.basename(path))[0]
-        + '_' + str(abs(hash(path))), path)
-    if spec is None or spec.loader is None:
-        return None
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return _plugin_from_meta(getattr(mod, 'KERNEL', None), path)
 
 
 if __name__ == '__main__':                          # 自检：python ctf_registry.py

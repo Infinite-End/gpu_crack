@@ -68,6 +68,7 @@ TOOLKIT_FILES = (
     'ctf_ext.py',
     'ctf_misc.py',
     'ctf_common.py',
+    'ctf_cli.py',
     'ctf_registry.py',
     # 质量门禁（SKILL.md §7 引用）
     'selftest.py',

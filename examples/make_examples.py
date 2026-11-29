@@ -34,6 +34,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 OUT = os.path.join(HERE, 'out')
 CTF = os.path.join(ROOT, 'skill', 'scripts', 'ctf.py')
+if not os.path.isfile(CTF):
+    CTF = os.path.join(ROOT, 'scripts', 'ctf.py')
 sys.path.insert(0, ROOT)
 
 import numpy as np                      # noqa: E402
